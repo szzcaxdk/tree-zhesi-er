@@ -117,23 +117,24 @@ export class Sheet {
     return this.tris.map(t => triangleNormal(this.pos, t));
   }
 
-  relax(handles, iterations, softness, collisions = true) {
+  relax(handles, iterations, softness, collisions = true, stretch = 0) {
     const pinned = new Map([...this.pins, ...handles]);
     const p = this.pos;
-    const distance = (a, b, target, strength) => {
+    const distance = (a, b, target, strength, slack = 0) => {
       const wa = pinned.has(a) ? 0 : 1, wb = pinned.has(b) ? 0 : 1;
       if (!wa && !wb) return;
       const dx = p[b][0]-p[a][0], dy = p[b][1]-p[a][1], dz = p[b][2]-p[a][2];
       const current = Math.hypot(dx,dy,dz);
       if (current < 1e-9) return;
-      const correction = strength * (current-target) / (current*(wa+wb));
+      const rest = Math.min(Math.max(current,target),target*(1+slack));
+      const correction = strength * (current-rest) / (current*(wa+wb));
       p[a][0] += dx*correction*wa; p[b][0] -= dx*correction*wb;
       p[a][1] += dy*correction*wa; p[b][1] -= dy*correction*wb;
       p[a][2] += dz*correction*wa; p[b][2] -= dz*correction*wb;
     };
     for (let iteration = 0; iteration < iterations; iteration++) {
       for (const [i, target] of pinned) p[i] = target.slice();
-      for (const e of this.edges) distance(e.a,e.b,e.rest,.94);
+      for (const e of this.edges) distance(e.a,e.b,e.rest,.94,stretch);
       for (const e of this.edges) {
         if (e.d !== undefined) distance(e.c,e.d,e.plastic ?? e.bend, e.plastic === undefined ? .22*(1-softness)+.015 : .34);
       }

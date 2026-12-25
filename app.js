@@ -1,13 +1,17 @@
 import {Sheet, makeSheet, add, sub, dot, scale, rotate, mix, length, clamp} from './engine.js';
 import {importPattern, exportPattern, ink} from './interop.js';
+import {rasterize} from './raster.js';
 
 const $ = id => document.getElementById(id);
 const model = $('model'), trace = $('trace'), status = $('status');
 const storageKey = 'tree-zhesi-er/v1';
 const cameraHome = {yaw:-.32, pitch:.49, zoom:1};
 const camera = {...cameraHome};
+const paperLayer = document.createElement('canvas');
+const paperContext = paperLayer.getContext('2d');
+let paperPixels, paperDepths;
 const hints = {
-  grab:'拖动纸面。按住 Shift 拖动可抬高或下压。右键拖动旋转。',
+  grab:'捏住纸边或纸角向外拖可拉尖。Shift 抬高或下压，右键旋转。',
   pin:'点击固定一点。再点该点可解除。固定点在揉纸时保持原位。',
   pinch:'先点击第一个捏点，再从第二个点向第一个点拖动。轻点第二点可自动收拢。',
   press:'点击纸面后拖动，可把局部向下压。固定周围的点可以让压折更集中。',
@@ -20,12 +24,12 @@ const names = {sample:'翻色示例',blank:'空白方纸',base:'对折基本形'
 let sheet = makeSheet('sample'), name = names.sample, models = [], version = '';
 let mode = 'grab', traceType = 'M', gesture, traceGesture, firstPick, hoveredLine;
 let view, drawing, traceView;
-let undoStack = [], redoStack = [], saveTimer, frame;
+let undoStack = [], redoStack = [], saveTimer, frame, dragFrame;
 let loading = false;
 let colors = {front:'#694cbb',back:'#ffbd85'};
-let softness = .7;
+let softness = .7, stretch = .05;
 
-function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness}; }
+function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness,stretch}; }
 
 function validate(data) {
   const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
@@ -52,6 +56,7 @@ function restore(data) {
   models=structuredClone(data.models);
   version=models.some(v=>v.id===data.selected)?data.selected:models.at(-1)?.id || '';
   colors={...data.colors}; softness=clamp(data.softness,.05,.98);
+  stretch=Number.isFinite(data.stretch)?clamp(data.stretch,0,.12):.05;
   firstPick=undefined; gesture=undefined; traceGesture=undefined;
   updateControls();
   render();
@@ -84,7 +89,7 @@ function snapshot(lines=[]) {
   const index=models.length+1;
   if (models.length>=30) { status.textContent='工程最多保存 30 个副本。请先下载工程。'; return; }
   const item={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),name:'副本 '+index,
-    sheet:sheet.data(),colors:{...colors},softness,candidates:sheet.candidates(),lines:structuredClone(lines)};
+    sheet:sheet.data(),colors:{...colors},softness,stretch,candidates:sheet.candidates(),lines:structuredClone(lines)};
   models.push(item);
   version=item.id;
   return item;
@@ -98,6 +103,8 @@ function updateControls() {
   $('back').value=colors.back;
   $('softness').value=Math.round(softness*100);
   $('soft-value').value=Math.round(softness*100)+'%';
+  $('stretch').value=Math.round(stretch*100);
+  $('stretch-value').value=Math.round(stretch*100)+'%';
   $('model-label').textContent=name;
   $('trace-count').textContent=(chosen()?.lines.length || 0)+' 条描线';
   $('restore-model').disabled=!chosen();
@@ -108,17 +115,17 @@ function updateControls() {
 
 function setup(canvas) {
   const {width,height}=canvas.getBoundingClientRect();
-  const density=Math.min(2,window.devicePixelRatio||1);
+  const density=Math.min(2,Math.max(canvas===model?1.5:1,window.devicePixelRatio||1));
   const w=Math.max(1,Math.round(width*density)),h=Math.max(1,Math.round(height*density));
   if(canvas.width!==w || canvas.height!==h) { canvas.width=w;canvas.height=h; }
   const ctx=canvas.getContext('2d');
   ctx.setTransform(density,0,0,density,0,0);
   ctx.clearRect(0,0,width,height);
-  return {ctx,width,height};
+  return {ctx,width,height,density};
 }
 
 function paintModel() {
-  const {ctx,width,height}=setup(model);
+  const {ctx,width,height,density}=setup(model);
   const cy=Math.cos(camera.yaw),sy=Math.sin(camera.yaw),cp=Math.cos(camera.pitch),sp=Math.sin(camera.pitch);
   const right=[cy,sy,0], up=[-sy*cp,cy*cp,sp], forward=[sy*sp,-cy*sp,cp];
   const size=Math.min(width,height)*.67*camera.zoom;
@@ -127,33 +134,33 @@ function paintModel() {
   view={project,right,up,forward,size};
   const pts=sheet.pos.map(project);
   const normals=sheet.normals();
-  drawing=sheet.tris.map((triangle,i)=>{
-    const points=triangle.map(j=>pts[j]);
-    return {triangle,i,points,depth:points.reduce((s,p)=>s+p[2],0)/3};
-  }).sort((a,b)=>a.depth-b.depth);
   const rgb = hex => [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
   const front=rgb(colors.front), back=rgb(colors.back);
-  const mask=()=>{ctx.beginPath(); for (const {points} of drawing) {
-    ctx.moveTo(points[0][0],points[0][1]);
-    ctx.lineTo(points[1][0],points[1][1]);
-    ctx.lineTo(points[2][0],points[2][1]);
-    ctx.closePath();
-  }};
-  // Use the triangles' union for a shadow even when front and back overlap.
-  ctx.save();
-  ctx.shadowColor='#36204b45';ctx.shadowBlur=17;ctx.shadowOffsetY=13;ctx.shadowOffsetX=7;
-  ctx.fillStyle='#b3a3c2';mask();ctx.fill();ctx.restore();
-
-  for(const {points,i} of drawing) {
+  drawing=sheet.tris.map((triangle,i)=>{
     const n=normals[i];
     const facing=dot(n,forward)>=0;
     const light=dot(facing?n:scale(n,-1),[-.40,.17,.86]);
     const tone=.83+light*.19;
-    const color='rgb('+ (facing?front:back).map(c=>Math.round(clamp(c*tone+9,0,255))).join(',') +')';
-    ctx.beginPath(); ctx.moveTo(points[0][0],points[0][1]);
-    ctx.lineTo(points[1][0],points[1][1]); ctx.lineTo(points[2][0],points[2][1]); ctx.closePath();
-    ctx.fillStyle=color; ctx.fill();
-    ctx.strokeStyle=color;ctx.lineWidth=.65;ctx.stroke();
+    const color=(facing?front:back).map(c=>Math.round(clamp(c*tone+9,0,255)));
+    return {triangle,i,points:triangle.map(j=>pts[j]),color};
+  });
+  if (!paperPixels || paperLayer.width!==model.width || paperLayer.height!==model.height) {
+    paperLayer.width=model.width;
+    paperLayer.height=model.height;
+    paperPixels=paperContext.createImageData(model.width,model.height);
+    paperDepths=new Float64Array(model.width*model.height);
+  }
+  rasterize(drawing,model.width,model.height,density,paperPixels.data,paperDepths);
+  paperContext.putImageData(paperPixels,0,0);
+  ctx.save();
+  ctx.shadowColor='#36204b45';ctx.shadowBlur=17;ctx.shadowOffsetY=13;ctx.shadowOffsetX=7;
+  ctx.drawImage(paperLayer,0,0,model.width/density,model.height/density);
+  ctx.restore();
+  if (gesture?.mode==='grab' && gesture.moved) {
+    const from=project(gesture.original[gesture.center]).slice(0,2);
+    const to=pts[gesture.center].slice(0,2);
+    drawLine(ctx,from,to,'#533b78',1.4,[3,4],.8);
+    marker(ctx,to,'#fff6ff','#5a369d');
   }
   for (const i of sheet.pins.keys()) marker(ctx,pts[i],'#fff6ff','#5a369d');
   if (firstPick !== undefined && pts[firstPick]) marker(ctx,pts[firstPick],'#ffdfb4','#723f44');
@@ -265,11 +272,13 @@ function startGesture(event) {
   }
   if ((mode==='pinch'||mode==='tuck')&&firstPick===i) {firstPick=undefined;render();return;}
   const center=mode==='tuck'?firstPick:i;
-  const radius=mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:.1;
+  const [u,v]=sheet.uv[center];
+  const tip=mode==='grab'&&Math.min(u,1-u,v,1-v)<.025;
+  const radius=mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:tip?.085:.1;
   const group=[];
   sheet.uv.forEach((uv,j)=>{
     const d=length(sub(uv,sheet.uv[center]));
-    if(d<=radius&&!sheet.pins.has(j)) group.push([j,1-.65*d/radius]);
+    if(d<=radius&&!sheet.pins.has(j)) group.push([j,tip?(1-d/radius)**2:1-.65*d/radius]);
   });
   const target=mode==='pinch'||mode==='tuck'?firstPick:undefined;
   const anchors = new Map();
@@ -283,7 +292,7 @@ function startGesture(event) {
   if (mode==='tuck') {
     anchors.set(i,sheet.pos[i].slice());
   }
-  gesture={mode,position,before,center,i,target,group,anchors,original:sheet.pos.map(p=>p.slice()),moved:false};
+  gesture={mode,position,before,center,i,target,tip,group,anchors,original:sheet.pos.map(p=>p.slice()),moved:false};
   model.setPointerCapture(event.pointerId);
 }
 
@@ -303,7 +312,16 @@ function dragGesture(event, force=false) {
   let delta=plane;
   let spin=0;
   const origin=g.original[g.center];
-  if (g.mode==='grab'&&event.shiftKey) delta=add(scale(view.right,dx/view.size),scale(view.forward,-dy/view.size));
+  if (g.mode==='grab') {
+    if (event.shiftKey) {
+      delta=add(scale(view.right,dx/view.size),scale(view.forward,-dy/view.size));
+    } else if (g.tip) {
+      // A small lift lets a pulled edge form a 3D tip instead of only sliding on its plane.
+      delta=add(plane,scale(view.forward,Math.min(length(plane)*.23,.11)));
+    }
+    const travel=length(delta);
+    if (travel>.63) delta=scale(delta,.63/travel);
+  }
   if (g.mode==='press') delta=add(scale(plane,.24),scale(view.forward,-clamp((Math.abs(dy)+Math.abs(dx)*.6+11)/view.size,.04,.42)));
   if (g.mode==='lift') delta=add(scale(plane,.26),scale(view.forward,clamp((Math.abs(dy)+Math.abs(dx)*.3+12)/view.size,.04,.53)));
   if (g.mode==='pinch') {
@@ -317,24 +335,39 @@ function dragGesture(event, force=false) {
     const old=g.original[index];
     const turned=spin?rotate(old,origin,view.forward,spin*weight):old;
     const goal=add(turned,scale(delta,weight));
-    handles.set(index,mix(sheet.pos[index],goal,g.mode==='tuck'?.38:.61));
+    const follow=g.mode==='grab'?(index===g.center?1:.83):g.mode==='tuck'?.38:.61;
+    if (!handles.has(index)) handles.set(index,mix(sheet.pos[index],goal,follow));
   }
-  sheet.relax(handles,8,softness,true);
+  sheet.relax(handles,g.tip?14:9,softness,true,stretch);
   render();
 }
 
 function finishGesture(event) {
   const g=gesture;
   if (!g) return;
+  cancelAnimationFrame(dragFrame);
+  dragFrame=0;
   if(event.type==='pointercancel') {
     if(g.before) restore(g.before);
     gesture=undefined;render();return;
   }
   if(g.mode==='tuck') for(let step=0;step<8;step++) dragGesture(event,true);
-  else if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
+  else {
+    dragGesture(event);
+    if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
+  }
   if (g.before&&g.moved) {
     sheet.remember(.29-softness*.12);
-    sheet.relax(g.anchors,16,softness,true);
+    if (g.mode==='grab') {
+      const held=new Map(g.anchors);
+      const retained=mix(g.original[g.center],sheet.pos[g.center],g.tip?.92:.82);
+      held.set(g.center,retained);
+      sheet.relax(held,11,softness,true,stretch);
+      sheet.remember(.23-softness*.07);
+      sheet.relax(g.anchors,g.tip?5:8,softness,true,stretch);
+    } else {
+      sheet.relax(g.anchors,16,softness,true,stretch);
+    }
     sheet.remember(.29-softness*.12);
     if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
     change(g.before,'已定形。可以继续揉纸，或复制并展开查看痕迹。');
@@ -399,7 +432,11 @@ trace.addEventListener('pointercancel',()=>{traceGesture=undefined;render();});
 trace.addEventListener('pointerleave',()=>{hoveredLine=undefined;render();});
 
 model.addEventListener('pointerdown',startGesture);
-model.addEventListener('pointermove',event=>dragGesture(event));
+model.addEventListener('pointermove',event=>{
+  if (!gesture) return;
+  cancelAnimationFrame(dragFrame);
+  dragFrame=requestAnimationFrame(()=>{dragFrame=0;dragGesture(event);});
+});
 model.addEventListener('pointerup',finishGesture);
 model.addEventListener('pointercancel',finishGesture);
 model.addEventListener('contextmenu',event=>event.preventDefault());
@@ -428,6 +465,7 @@ $('restore-model').onclick=()=>{
   name=item.name;
   if(item.colors) colors={...item.colors};
   if(item.softness!==undefined) softness=clamp(item.softness,.05,.98);
+  if(Number.isFinite(item.stretch)) stretch=clamp(item.stretch,0,.12);
   firstPick=undefined;
   change(before,'已恢复这个副本的立体试作。');
 };
@@ -458,6 +496,11 @@ $('softness').oninput=event=>{
   beforeSoftness ||= state();softness=Number(event.target.value)/100;$('soft-value').value=event.target.value+'%';
 };
 $('softness').onchange=()=>{if(beforeSoftness)change(beforeSoftness);beforeSoftness=undefined;};
+let beforeStretch;
+$('stretch').oninput=event=>{
+  beforeStretch ||= state();stretch=Number(event.target.value)/100;$('stretch-value').value=event.target.value+'%';
+};
+$('stretch').onchange=()=>{if(beforeStretch)change(beforeStretch);beforeStretch=undefined;};
 for(const key of ['snap','grid','show-candidates']) $(key).onchange=render;
 function setMode(which) {
   if(!which||gesture)return;

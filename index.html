@@ -42,6 +42,8 @@
         </div>
         <label class="range-label" for="softness">柔软度 <output id="soft-value">70%</output></label>
         <input id="softness" type="range" min="5" max="98" value="70">
+        <label class="range-label stretch-label" for="stretch">延展余量 <output id="stretch-value">5%</output></label>
+        <input id="stretch" type="range" min="0" max="12" value="5" title="拉伸时网格边相对原长度可保留的延展余量">
         <button id="soften" class="button neutral wide">揉软当前纸样</button>
       </section>
       <section>
@@ -70,7 +72,7 @@
         <div class="axes" aria-hidden="true"><b>↗</b><span>3D</span></div>
         <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button></div>
       </div>
-      <div class="hint" id="tool-hint">拖动纸面。按住 Shift 拖动可抬高或下压。右键拖动旋转。</div>
+      <div class="hint" id="tool-hint">捏住纸边或纸角向外拖可拉尖。Shift 抬高或下压，右键旋转。</div>
       <div class="panel-foot">
         <button id="snapshot" class="button primary">复制并展开 <span aria-hidden="true">↗</span></button>
         <label class="layer">拾取层 <select id="layer"><option value="0">最上层</option><option value="1">第二层</option><option value="2">第三层</option><option value="3">第四层</option></select></label>

@@ -57,6 +57,7 @@ input[type=color] { width:27px; height:24px; padding:0; border:0; background:non
 input[type=color]::-webkit-color-swatch-wrapper { padding:2px; }
 input[type=color]::-webkit-color-swatch { border:0; border-radius:5px; }
 .range-label { display:flex; justify-content:space-between; }
+.stretch-label { margin-top:7px; }
 input[type=range] { width:100%; margin:6px 0 0; accent-color:var(--violet); }
 .toolset { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px; }
 .toolset button, .trace-tools button, .text-button { border:0; background:transparent; color:var(--muted); font-size:13px; border-radius:6px; }
