@@ -1,0 +1,530 @@
+import {Sheet, makeSheet, add, sub, dot, scale, rotate, mix, length, clamp} from './engine.js';
+import {importPattern, exportPattern, ink} from './interop.js';
+
+const $ = id => document.getElementById(id);
+const model = $('model'), trace = $('trace'), status = $('status');
+const storageKey = 'tree-zhesi-er/v1';
+const cameraHome = {yaw:-.32, pitch:.49, zoom:1};
+const camera = {...cameraHome};
+const hints = {
+  grab:'拖动纸面。按住 Shift 拖动可抬高或下压。右键拖动旋转。',
+  pin:'点击固定一点。再点该点可解除。固定点在揉纸时保持原位。',
+  pinch:'先点击第一个捏点，再从第二个点向第一个点拖动。轻点第二点可自动收拢。',
+  press:'点击纸面后拖动，可把局部向下压。固定周围的点可以让压折更集中。',
+  lift:'用下方「拾取层」选择纸层，再向上拖起选中的位置。',
+  tuck:'先选要塞入的边或角，再点击另一张纸层下的目标。先挑开目标区域可留出空间。',
+  twist:'抓住要扭转的部位并横向拖动。固定其他部位可集中扭转。',
+  orbit:'拖动旋转视角。滚轮缩放。切回抓拉继续揉纸。'
+};
+const names = {sample:'翻色示例',blank:'空白方纸',base:'对折基本形',soft:'揉软方纸'};
+let sheet = makeSheet('sample'), name = names.sample, models = [], version = '';
+let mode = 'grab', traceType = 'M', gesture, traceGesture, firstPick, hoveredLine;
+let view, drawing, traceView;
+let undoStack = [], redoStack = [], saveTimer, frame;
+let loading = false;
+let colors = {front:'#694cbb',back:'#ffbd85'};
+let softness = .7;
+
+function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness}; }
+
+function validate(data) {
+  const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
+  const mesh = s => s?.uv?.length > 2 && s.uv.length < 5000 && s.pos?.length === s.uv.length &&
+    s.uv.every(p=>point(p,2)) && s.pos.every(p=>point(p,3)) && s.tris?.length > 0 &&
+    s.tris.every(t=>Array.isArray(t)&&t.length===3&&t.every(i=>Number.isInteger(i)&&i>=0&&i<s.uv.length)) &&
+    (s.pins||[]).every(([i,p])=>Number.isInteger(i)&&i>=0&&i<s.uv.length&&point(p,3)) &&
+    (s.memory||[]).every(([i,a,b])=>Number.isInteger(i)&&i>=0&&Number.isFinite(a)&&Number.isFinite(b));
+  if (data?.format !== 'tree-zhesi-er' || data.version!==1 || !mesh(data.sheet) ||
+    !Array.isArray(data.models) || data.models.length>30 || typeof data.name!=='string' ||
+    !['front','back'].every(side=>/^#[a-f0-9]{6}$/i.test(data.colors?.[side] || '')) ||
+    !Number.isFinite(data.softness) || !data.models.every(v=>typeof v.id==='string'&&typeof v.name==='string'&&mesh(v.sheet)&&
+      v.lines?.every(l=>['M','V','U','F'].includes(l.type)&&point(l.a,2)&&point(l.b,2))&&
+      v.candidates?.every(l=>point(l.a,2)&&point(l.b,2)&&Number.isFinite(l.angle)))) {
+    throw new Error('无法读取此工程。请选择本工具生成的 .zhesi 文件。');
+  }
+}
+
+function restore(data) {
+  sheet = new Sheet(data.sheet);
+  name=data.name;
+  models=structuredClone(data.models);
+  version=models.some(v=>v.id===data.selected)?data.selected:models.at(-1)?.id || '';
+  colors={...data.colors}; softness=clamp(data.softness,.05,.98);
+  firstPick=undefined; gesture=undefined; traceGesture=undefined;
+  updateControls();
+  render();
+}
+
+function persist() {
+  clearTimeout(saveTimer);
+  try { localStorage.setItem(storageKey,JSON.stringify(state())); }
+  catch { status.textContent='浏览器存储空间已满。请下载工程保留当前进度。'; }
+}
+function change(before, message) {
+  undoStack.push(before);
+  if (undoStack.length>20) undoStack.shift();
+  redoStack=[];
+  updateControls();
+  render();
+  if (message) status.textContent=message;
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(persist,250);
+}
+function history(source,destination) {
+  if (!source.length || gesture || loading) return;
+  destination.push(state());
+  restore(source.pop());
+  persist();
+}
+function chosen() { return models.find(item=>item.id===version); }
+
+function snapshot(lines=[]) {
+  const index=models.length+1;
+  if (models.length>=30) { status.textContent='工程最多保存 30 个副本。请先下载工程。'; return; }
+  const item={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),name:'副本 '+index,
+    sheet:sheet.data(),candidates:sheet.candidates(),lines:structuredClone(lines)};
+  models.push(item);
+  version=item.id;
+  return item;
+}
+
+function updateControls() {
+  $('undo').disabled=!undoStack.length;
+  $('redo').disabled=!redoStack.length;
+  $('clear-pins').disabled=!sheet.pins.size;
+  $('front').value=colors.front;
+  $('back').value=colors.back;
+  $('softness').value=Math.round(softness*100);
+  $('soft-value').value=Math.round(softness*100)+'%';
+  $('model-label').textContent=name;
+  $('trace-count').textContent=(chosen()?.lines.length || 0)+' 条描线';
+  $('restore-model').disabled=!chosen();
+  $('trace-empty').hidden=Boolean(chosen());
+  $('versions').replaceChildren(...(models.length?models.map(v=>new Option(v.name,v.id)):[new Option('尚无副本','')]));
+  $('versions').value=version;
+}
+
+function setup(canvas) {
+  const {width,height}=canvas.getBoundingClientRect();
+  const density=Math.min(2,window.devicePixelRatio||1);
+  const w=Math.max(1,Math.round(width*density)),h=Math.max(1,Math.round(height*density));
+  if(canvas.width!==w || canvas.height!==h) { canvas.width=w;canvas.height=h; }
+  const ctx=canvas.getContext('2d');
+  ctx.setTransform(density,0,0,density,0,0);
+  ctx.clearRect(0,0,width,height);
+  return {ctx,width,height};
+}
+
+function paintModel() {
+  const {ctx,width,height}=setup(model);
+  const cy=Math.cos(camera.yaw),sy=Math.sin(camera.yaw),cp=Math.cos(camera.pitch),sp=Math.sin(camera.pitch);
+  const right=[cy,sy,0], up=[-sy*cp,cy*cp,sp], forward=[sy*sp,-cy*sp,cp];
+  const size=Math.min(width,height)*.67*camera.zoom;
+  const mid=[width*.51,height*.51];
+  const project=p=>[mid[0]+dot(right,p)*size,mid[1]-dot(up,p)*size,dot(forward,p)];
+  view={project,right,up,forward,size};
+  const pts=sheet.pos.map(project);
+  const normals=sheet.normals();
+  drawing=sheet.tris.map((triangle,i)=>{
+    const points=triangle.map(j=>pts[j]);
+    return {triangle,i,points,depth:points.reduce((s,p)=>s+p[2],0)/3};
+  }).sort((a,b)=>a.depth-b.depth);
+  const rgb = hex => [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+  const front=rgb(colors.front), back=rgb(colors.back);
+  const mask=()=>{ctx.beginPath(); for (const {points} of drawing) {
+    ctx.moveTo(points[0][0],points[0][1]);
+    ctx.lineTo(points[1][0],points[1][1]);
+    ctx.lineTo(points[2][0],points[2][1]);
+    ctx.closePath();
+  }};
+  // Use the triangles' union for a shadow even when front and back overlap.
+  ctx.save();
+  ctx.shadowColor='#36204b45';ctx.shadowBlur=17;ctx.shadowOffsetY=13;ctx.shadowOffsetX=7;
+  ctx.fillStyle='#b3a3c2';mask();ctx.fill();ctx.restore();
+
+  for(const {points,i} of drawing) {
+    const n=normals[i];
+    const facing=dot(n,forward)>=0;
+    const light=dot(facing?n:scale(n,-1),[-.40,.17,.86]);
+    const tone=.83+light*.19;
+    const color='rgb('+ (facing?front:back).map(c=>Math.round(clamp(c*tone+9,0,255))).join(',') +')';
+    ctx.beginPath(); ctx.moveTo(points[0][0],points[0][1]);
+    ctx.lineTo(points[1][0],points[1][1]); ctx.lineTo(points[2][0],points[2][1]); ctx.closePath();
+    ctx.fillStyle=color; ctx.fill();
+    ctx.strokeStyle=color;ctx.lineWidth=.65;ctx.stroke();
+  }
+  for (const i of sheet.pins.keys()) marker(ctx,pts[i],'#fff6ff','#5a369d');
+  if (firstPick !== undefined && pts[firstPick]) marker(ctx,pts[firstPick],'#ffdfb4','#723f44');
+}
+
+function marker(ctx,[x,y],fill,edge) {
+  ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.fillStyle=fill;ctx.fill();
+  ctx.lineWidth=1.5;ctx.strokeStyle=edge;ctx.stroke();
+}
+
+function paintTrace() {
+  const {ctx,width,height}=setup(trace);
+  const size=Math.min(width,height)*.79;
+  const x=(width-size)/2, y=(height-size)/2;
+  const at=([u,v])=>[x+u*size,y+(1-v)*size];
+  traceView={size,x,y,at};
+  ctx.save();
+  ctx.fillStyle='#fffdf7';ctx.shadowColor='#432f2630';ctx.shadowBlur=10;ctx.shadowOffsetY=4;
+  ctx.fillRect(x,y,size,size);ctx.restore();
+  if (['grid','both'].includes($('snap').value)) {
+    const grid=+$('grid').value;
+    for(let i=1;i<grid;i++) {
+      const k=i/grid;
+      drawLine(ctx,at([k,0]),at([k,1]),'#e5dfe7',.7);
+      drawLine(ctx,at([0,k]),at([1,k]),'#e5dfe7',.7);
+    }
+  }
+  const doc=chosen();
+  if (doc && $('show-candidates').checked) for (const item of doc.candidates) {
+    drawLine(ctx,at(item.a),at(item.b),'#897895',.75+Math.abs(item.angle)*.27,
+      [],Math.min(.77,.14+Math.abs(item.angle)*.32));
+  }
+  if (doc) doc.lines.forEach((line,i)=>paintInk(ctx,at,line,(traceType==='erase'&&i===hoveredLine)?3.4:1.6));
+  if(traceGesture && traceGesture.b) paintInk(ctx,at,{...traceGesture,type:traceType},1.7,.75);
+  ctx.strokeStyle='#6d566f';ctx.lineWidth=1.15;ctx.strokeRect(x,y,size,size);
+  for (const u of [0,1]) for (const v of [0,1]) {
+    const [a,b]=at([u,v]);ctx.fillStyle='#806a8c';ctx.fillRect(a-2,b-2,4,4);
+  }
+}
+
+function drawLine(ctx,a,b,color,width,dash=[],alpha=1) {
+  ctx.save();ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.strokeStyle=color;
+  ctx.lineWidth=width;ctx.lineCap='round';ctx.setLineDash(dash);ctx.globalAlpha=alpha;
+  ctx.stroke();ctx.restore();
+}
+function paintInk(ctx,at,{a,b,type},width,alpha=1) {
+  drawLine(ctx,at(a),at(b),ink[type]||ink.U,width,type==='V'?[6,4]:type==='U'?[2,4]:[],alpha);
+}
+function render() {
+  if(frame) return;
+  frame=requestAnimationFrame(()=>{ frame=0;paintModel();paintTrace(); });
+}
+function local(event,canvas) {
+  const bounds=canvas.getBoundingClientRect();
+  return [event.clientX-bounds.left,event.clientY-bounds.top];
+}
+function hit([x,y], depth) {
+  if (!drawing?.length) return;
+  const found=[];
+  for(const {points,triangle,i} of drawing) {
+    const [a,b,c]=points;
+    const den=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+    if (Math.abs(den)<1e-5) continue;
+    const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/den;
+    const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/den;
+    const w=1-u-v;
+    if(Math.min(u,v,w)<-.01) continue;
+    const z=u*a[2]+v*b[2]+w*c[2], weights=[u,v,w];
+    found.push({i,vertex:triangle[weights.indexOf(Math.max(...weights))],z});
+  }
+  found.sort((a,b)=>b.z-a.z);
+  const distinct=found.filter((item,i)=>i===0||Math.abs(item.z-found[i-1].z)>.002);
+  if (distinct[depth]) return distinct[depth].vertex;
+  if (depth>0) return;
+  let best, distance=13;
+  sheet.pos.forEach((point,i)=>{
+    const p=view.project(point),d=Math.hypot(x-p[0],y-p[1]);
+    if(d<distance) {distance=d;best=i;}
+  });
+  return best;
+}
+
+function startGesture(event) {
+  if (!view || loading || gesture || (event.button!==0 && event.button!==2)) return;
+  const position=local(event,model);
+  if (mode==='orbit'||event.button===2||event.altKey) {
+    gesture={position, camera:{...camera}, mode:'orbit'};
+    model.setPointerCapture(event.pointerId);
+    return;
+  }
+  const i=hit(position,+$('layer').value);
+  if(i===undefined) {
+    status.textContent=+$('layer').value?'这里没有所选层。换回最上层或换一个重叠处。':'请从纸面上开始操作。';
+    return;
+  }
+  const before=state();
+  if (mode==='pin') {
+    if(sheet.pins.has(i)) sheet.pins.delete(i);
+    else sheet.pins.set(i,sheet.pos[i].slice());
+    change(before,sheet.pins.has(i)?'已固定这个点。':'已解除这个固定点。');
+    return;
+  }
+  if (sheet.pins.has(i)&&mode!=='tuck') { status.textContent='这个点已固定。请选另一个点，或先解除固定。'; return; }
+  if ((mode==='pinch'||mode==='tuck')&&firstPick===undefined) {
+    if(sheet.pins.has(i)) { status.textContent='请选择未固定的纸面或边角。';return; }
+    firstPick=i; render();
+    status.textContent=mode==='pinch'?'已选第一个捏点，请选第二个点。':'已选要塞入的纸边，请点击想塞到它下方的纸层。';
+    return;
+  }
+  if ((mode==='pinch'||mode==='tuck')&&firstPick===i) {firstPick=undefined;render();return;}
+  const center=mode==='tuck'?firstPick:i;
+  const radius=mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:.1;
+  const group=[];
+  sheet.uv.forEach((uv,j)=>{
+    const d=length(sub(uv,sheet.uv[center]));
+    if(d<=radius&&!sheet.pins.has(j)) group.push([j,1-.65*d/radius]);
+  });
+  const target=mode==='pinch'||mode==='tuck'?firstPick:undefined;
+  const anchors = new Map();
+  if (target !== undefined && mode==='pinch') anchors.set(target,sheet.pos[target].slice());
+  if (!sheet.pins.size) {
+    // Hold a distant material point as the other hand so dragging changes the shape.
+    const sorted=sheet.uv.map((uv,j)=>[j,length(sub(uv,sheet.uv[center]))]).sort((a,b)=>b[1]-a[1]);
+    const anchor=sorted.find(([j])=>j!==i&&j!==target)?.[0];
+    if(anchor!==undefined) anchors.set(anchor,sheet.pos[anchor].slice());
+  }
+  if (mode==='tuck') {
+    anchors.set(i,sheet.pos[i].slice());
+  }
+  gesture={mode,position,before,center,i,target,group,anchors,original:sheet.pos.map(p=>p.slice()),moved:false};
+  model.setPointerCapture(event.pointerId);
+}
+
+function dragGesture(event, force=false) {
+  const g=gesture;
+  if (!g) return;
+  const current=local(event,model),dx=current[0]-g.position[0],dy=current[1]-g.position[1];
+  if(g.mode==='orbit') {
+    camera.yaw=g.camera.yaw+dx*.008;
+    camera.pitch=clamp(g.camera.pitch+dy*.008,-2.9,2.9);
+    render();
+    return;
+  }
+  if (!force && Math.hypot(dx,dy)<3 && !g.moved) return;
+  g.moved=true;
+  const plane=add(scale(view.right,dx/view.size),scale(view.up,-dy/view.size));
+  let delta=plane;
+  let spin=0;
+  const origin=g.original[g.center];
+  if (g.mode==='grab'&&event.shiftKey) delta=add(scale(view.right,dx/view.size),scale(view.forward,-dy/view.size));
+  if (g.mode==='press') delta=add(scale(plane,.24),scale(view.forward,-clamp((Math.abs(dy)+Math.abs(dx)*.6+11)/view.size,.04,.42)));
+  if (g.mode==='lift') delta=add(scale(plane,.26),scale(view.forward,clamp((Math.abs(dy)+Math.abs(dx)*.3+12)/view.size,.04,.53)));
+  if (g.mode==='pinch') {
+    const close=sub(g.original[g.target],origin);
+    delta=add(scale(close,clamp(.18+Math.hypot(dx,dy)/150,.18,.77)),scale(view.forward,.055));
+  }
+  if (g.mode==='tuck') delta=sub(add(g.original[g.i],scale(view.forward,-.025)),origin);
+  if (g.mode==='twist') { spin=clamp(dx/51,-2.2,2.2);delta=scale(view.forward,.045); }
+  const handles = new Map(g.anchors);
+  for (const [index,weight] of g.group) {
+    const old=g.original[index];
+    const turned=spin?rotate(old,origin,view.forward,spin*weight):old;
+    const goal=add(turned,scale(delta,weight));
+    handles.set(index,mix(sheet.pos[index],goal,g.mode==='tuck'?.38:.61));
+  }
+  sheet.relax(handles,8,softness,true);
+  render();
+}
+
+function finishGesture(event) {
+  const g=gesture;
+  if (!g) return;
+  if(event.type==='pointercancel') {
+    if(g.before) restore(g.before);
+    gesture=undefined;render();return;
+  }
+  if(g.mode==='tuck') for(let step=0;step<8;step++) dragGesture(event,true);
+  else if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
+  if (g.before&&g.moved) {
+    sheet.remember(.29-softness*.12);
+    sheet.relax(g.anchors,16,softness,true);
+    sheet.remember(.29-softness*.12);
+    if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
+    change(g.before,'已定形。可以继续揉纸，或复制并展开查看痕迹。');
+  }
+  gesture=undefined;
+  render();
+}
+
+function tracePoint(event, origin) {
+  const [x,y]=local(event,trace),{size,x:left,y:top}=traceView;
+  const snap=$('snap').value;
+  const div=+$('grid').value;
+  let point=[clamp((x-left)/size,0,1),clamp(1-(y-top)/size,0,1)];
+  if (snap==='grid'||snap==='both') point=point.map(v=>Math.round(v*div)/div);
+  if (origin&&(snap==='angle'||snap==='both')) {
+    const [dx,dy]=sub(point,origin), angle=Math.round(Math.atan2(dy,dx)/(Math.PI/8))*Math.PI/8;
+    const [u,v]=[Math.cos(angle),Math.sin(angle)];
+    const max=(o,d)=>d>1e-8?(1-o)/d:d< -1e-8?-o/d:Infinity;
+    const dist=Math.min(Math.hypot(dx,dy),max(origin[0],u),max(origin[1],v));
+    point=[clamp(origin[0]+u*dist,0,1),clamp(origin[1]+v*dist,0,1)];
+  }
+  return point;
+}
+
+function nearestTrace(event) {
+  const doc=chosen();
+  if(!doc) return undefined;
+  const point=local(event,trace);
+  let choice,threshold=10;
+  for(const [i,l] of doc.lines.entries()) {
+    const a=traceView.at(l.a), b=traceView.at(l.b), ab=sub(b,a), ap=sub(point,a);
+    const t=clamp(dot(ap,ab)/(dot(ab,ab)||1),0,1), d=length(sub(point,mix(a,b,t)));
+    if(d<threshold) {threshold=d;choice=i;}
+  }
+  return choice;
+}
+
+trace.addEventListener('pointerdown',event=>{
+  if (!chosen()||!traceView||event.button!==0) return;
+  const [x,y]=local(event,trace),v=traceView;
+  if(x<v.x-7||x>v.x+v.size+7||y<v.y-7||y>v.y+v.size+7) return;
+  if(traceType==='erase') {
+    const index=nearestTrace(event);
+    if(index!==undefined){const before=state();chosen().lines.splice(index,1);change(before,'已擦除描线。');}
+    return;
+  }
+  traceGesture={a:tracePoint(event)};trace.setPointerCapture(event.pointerId);
+});
+trace.addEventListener('pointermove',event=>{
+  if(traceGesture) traceGesture.b=tracePoint(event,traceGesture.a);
+  if(traceType==='erase') hoveredLine=nearestTrace(event);
+  if(traceGesture||traceType==='erase') render();
+});
+trace.addEventListener('pointerup',event=>{
+  if(!traceGesture||!chosen()) return;
+  const a=traceGesture.a,b=tracePoint(event,a);
+  traceGesture=undefined;
+  if(length(sub(a,b))>.009) { const before=state();chosen().lines.push({a,b,type:traceType});change(before,'已添加折痕。'); }
+  render();
+});
+trace.addEventListener('pointercancel',()=>{traceGesture=undefined;render();});
+trace.addEventListener('pointerleave',()=>{hoveredLine=undefined;render();});
+
+model.addEventListener('pointerdown',startGesture);
+model.addEventListener('pointermove',event=>dragGesture(event));
+model.addEventListener('pointerup',finishGesture);
+model.addEventListener('pointercancel',finishGesture);
+model.addEventListener('contextmenu',event=>event.preventDefault());
+model.addEventListener('wheel',event=>{
+  event.preventDefault(); zoom(Math.exp(-event.deltaY*.0013));
+},{passive:false});
+
+function zoom(amount) { camera.zoom=clamp(camera.zoom*amount,.48,3.4);render(); }
+$('zoom-out').onclick=()=>zoom(1/1.18);
+$('zoom-in').onclick=()=>zoom(1.18);
+$('reset-camera').onclick=()=>{Object.assign(camera,cameraHome);render();};
+$('snapshot').onclick=()=>{
+  if(loading||gesture)return;
+  const before=state();
+  if(snapshot()) change(before,'展开副本已保留。左侧仍可继续揉纸，右侧可描折痕。');
+};
+$('versions').onchange=event=>{
+  version=event.target.value;traceGesture=undefined;
+  updateControls();render();persist();
+};
+$('restore-model').onclick=()=>{
+  const item=chosen();
+  if(!item||loading||gesture)return;
+  const before=state();
+  sheet=new Sheet(structuredClone(item.sheet));
+  name=item.name;
+  firstPick=undefined;
+  change(before,'已恢复这个副本的立体试作。');
+};
+$('clear-pins').onclick=()=>{
+  const before=state();sheet.pins.clear();change(before,'已解除全部固定点。');
+};
+$('new-sheet').onclick=()=>{
+  if(loading||gesture)return;
+  const before=state(), kind=$('start').value;
+  sheet=makeSheet(kind);name=names[kind];firstPick=undefined;
+  if(kind==='soft') sheet.soften(1.6);
+  change(before,'已换纸。此前的展开副本仍可切换查看。');
+};
+$('soften').onclick=()=>{
+  if(loading||gesture)return;
+  const before=state();sheet.soften(softness*1.85);
+  change(before,'已揉软纸张。可在展开副本中关闭或查看这些细痕。');
+};
+$('undo').onclick=()=>history(undoStack,redoStack);
+$('redo').onclick=()=>history(redoStack,undoStack);
+for(const side of ['front','back']) {
+  let before;
+  $(side).addEventListener('input',event=>{before ||= state();colors[side]=event.target.value;render();});
+  $(side).addEventListener('change',event=>{before ||= state();colors[side]=event.target.value;change(before);before=undefined;});
+}
+let beforeSoftness;
+$('softness').oninput=event=>{
+  beforeSoftness ||= state();softness=Number(event.target.value)/100;$('soft-value').value=event.target.value+'%';
+};
+$('softness').onchange=()=>{if(beforeSoftness)change(beforeSoftness);beforeSoftness=undefined;};
+for(const key of ['snap','grid','show-candidates']) $(key).onchange=render;
+function setMode(which) {
+  if(!which||gesture)return;
+  mode=which;firstPick=undefined;
+  document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',button.dataset.mode===mode));
+  $('tool-hint').textContent=hints[mode];render();
+}
+$('tools').onclick=event=>setMode(event.target.closest('[data-mode]')?.dataset.mode);
+$('trace-tools').onclick=event=>{
+  const button=event.target.closest('[data-type]');
+  if(!button)return;
+  traceType=button.dataset.type;hoveredLine=undefined;
+  document.querySelectorAll('[data-type]').forEach(item=>item.setAttribute('aria-pressed',item===button));
+  render();
+};
+document.addEventListener('keydown',event=>{
+  if(event.target.matches('input,select,textarea'))return;
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'){event.preventDefault();event.shiftKey?$('redo').click():$('undo').click();return;}
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='y'){event.preventDefault();$('redo').click();return;}
+  if(event.key==='Escape'){firstPick=undefined;traceGesture=undefined;render();}
+  if(/^[1-8]$/.test(event.key)) setMode(Object.keys(hints)[Number(event.key)-1]);
+});
+function download(content,filename,type) {
+  const url=URL.createObjectURL(new Blob([content],{type}));
+  const a=document.createElement('a');a.href=url;a.download=filename;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+$('save-project').onclick=()=>download(JSON.stringify(state()),'tree-zhesi.zhesi','application/json');
+document.querySelector('.export-menu').onclick=event=>{
+  const format=event.target.closest('[data-export]')?.dataset.export;
+  if(!format)return;
+  const doc=chosen();
+  document.querySelector('.export').open=false;
+  if(!doc){status.textContent='请先复制并展开一份纸样。';return;}
+  try {
+    download(exportPattern(format,doc.lines),'tree-zhesi-'+doc.name.replace(/[^\d]/g,'')+'.'+format,
+      format==='svg'?'image/svg+xml':format==='fold'?'application/json':'text/plain');
+    status.textContent='已导出 '+format.toUpperCase()+'。';
+  } catch {status.textContent='导出失败。请检查是否有极短的描线，再试一次。';}
+};
+$('open-file').onclick=()=>$('file').click();
+$('file').onchange=async event=>{
+  const [file]=event.target.files;
+  event.target.value='';
+  if(!file||loading||gesture)return;
+  if(file.size>24_000_000){status.textContent='文件超过 24 MB。';return;}
+  const before=state();
+  loading=true;$('open-file').disabled=true;
+  status.textContent='正在读取 '+file.name;
+  try {
+    const text=await file.text(), extension=file.name.split('.').at(-1).toLowerCase();
+    if(extension==='cp'||extension==='fold') {
+      if(models.length>=30) throw new Error('当前工程已有 30 个副本。请先下载工程，在新会话中导入。');
+      const imported=await importPattern(text,extension);
+      sheet=imported.sheet;name=file.name;firstPick=undefined;
+      snapshot(imported.traces);
+      change(before,'已导入基本形。可以在左侧继续揉纸，右侧保留原始折线。');
+    } else {
+      const data=JSON.parse(text);validate(data);restore(data);change(before,'已载入工程。');
+    }
+  } catch (error) { status.textContent=error.message || '导入失败。'; }
+  finally { loading=false;$('open-file').disabled=false; }
+};
+
+new ResizeObserver(render).observe(model);
+new ResizeObserver(render).observe(trace);
+window.addEventListener('pagehide',()=>{if(saveTimer)persist();});
+try {
+  const saved=localStorage.getItem(storageKey);
+  if(saved){const data=JSON.parse(saved);validate(data);restore(data);}
+  else snapshot();
+} catch { if(!models.length)snapshot(); }
+updateControls();
+render();

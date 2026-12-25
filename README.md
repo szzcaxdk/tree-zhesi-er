@@ -1,0 +1,31 @@
+# tree-zhesi eR · 者思工作台
+
+在一张可换色的双面方纸上试作，复制当前立体造型并摊回原始纸面，再把重要折痕描成可编辑的展开图。方法来自 szzc 与 Kei Morisue 的 [《2WD Origami Design》](https://note.com/dangerous_fold/n/n580a1e74ca14)。名称致意 eR 与 [Robert J. Lang 的 TreeMaker](https://langorigami.com/article/treemaker/)。
+
+[打开工作台](https://szzcaxdk.github.io/tree-zhesi-er/)
+
+## 操作
+
+1. 打开翻色示例、空白方纸、揉软方纸或对折基本形。分别设置正反面颜色及纸张柔软度。
+2. 右键拖动旋转相机，滚轮缩放。左侧工具依次对应数字键 1–8。固定几个点后用抓拉、夹捏、压折、挑层、塞纸或扭转操控其余区域。塞纸时先点要移动的部分，再选择目标纸层下方的位置。
+3. 选择「复制并展开」。左侧保留立体状态，右侧显示该副本，并可切换查看旧副本或恢复其立体状态。
+4. 在右侧描山折、谷折或待定线。可隐藏原始痕迹，使用等分网格或 22.5° 吸附。导出含纸边的 CP、FOLD 或 SVG。导出采用人工描线与导入的原有折线。
+5. 网站在同一浏览器中自动保存。用「下载工程」拿到包含网格、颜色、展开副本和描线的 .zhesi 文件，也可以用「导入文件」重新打开。
+
+## 导入和模拟范围
+
+- .cp 与 .fold 用于单张未裁切的方纸。需要二维纸样，支持 4–450 条输入线。可以读取含对应二维展开图和三维折态的 FOLD 帧。其余文件交给 Flat-Folder 求平折几何与层序。
+- 自由揉纸使用三角网格、限制点间距离、保留弯曲记忆和局部接触约束。痕迹分辨率受网格密度影响。紧密多层、快速移动和小缝塞纸仍可能发生穿插。柔软度是模拟参数，尚未按真实纸材标定。
+- 候选痕迹从纸面残余转角生成，可能包含揉软产生的细痕。描线可交给 DEFOX、Oriedita 等工具继续整理。折痕图的全局可折性需要另行验证。
+
+## 本地运行
+
+在仓库目录运行 `python -m http.server 8047`，访问 `http://localhost:8047`。项目无需构建或后端。纸样、求解和保存操作都在浏览器内完成。
+
+## 参考与依赖
+
+- [DEFOX](https://github.com/kei-morisue/step-folder) 的 .cp 工作流与折态分层处理。
+- [Flat-Folder](https://github.com/origamimagiro/flat-folder)，Jason S. Ku，MIT。使用提交 `d50004815fb738d009e5b87b2307fbaefa717ef0` 的求解模块。许可见 `vendor/flat-folder/LICENSE`。
+- [Earcut 3.0.2](https://github.com/mapbox/earcut/tree/v3.0.2)，Mapbox，ISC。用于对导入的纸面多边形做三角剖分。许可见 `vendor/earcut/LICENSE`。
+- [FOLD 规范](https://github.com/edemaine/fold)，用于交换展开图及已有折态。
+- [Folding and Crumpling Adaptive Sheets](https://graphics.berkeley.edu/papers/Narain-FCA-2013-07/Narain-FCA-2013-07.pdf) 与 [Non-smooth Developable Geometry for Interactive Paper Crumpling](https://imagecomputing.net/old_storage/old_website2/publications/2015_tog_paper/index.html) 对永久折痕、纸面距离及纸张接触的处理。

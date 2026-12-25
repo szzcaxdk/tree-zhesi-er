@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#211c32">
+<title>tree-zhesi eR · 者思工作台</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="./" aria-label="tree-zhesi eR 首页"><span class="mark" aria-hidden="true"></span>tree-zhesi <em>eR</em></a>
+  <div class="top-actions">
+    <button id="open-file" class="button ghost">导入文件</button>
+    <button id="save-project" class="button top-button">下载工程</button>
+  </div>
+  <input id="file" type="file" accept=".cp,.fold,.zhesi,.json" hidden>
+</header>
+<main>
+  <section class="intro">
+    <div>
+      <h1>者思工作台</h1>
+      <p class="subtitle">揉出基本形，展开纸样，留下值得继续设计的折痕。</p>
+    </div>
+    <div class="history" aria-label="历史操作">
+      <button id="undo" class="button neutral" title="撤销 Ctrl+Z">↶ 撤销</button>
+      <button id="redo" class="button neutral" title="重做 Ctrl+Shift+Z">↷ 重做</button>
+    </div>
+  </section>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="纸张和揉纸工具">
+      <section>
+        <h2>纸张</h2>
+        <label class="select-label" for="start">起始纸样</label>
+        <div class="start-row">
+          <select id="start"><option value="sample">翻色示例</option><option value="blank">空白方纸</option><option value="base">对折基本形</option><option value="soft">揉软方纸</option></select>
+          <button id="new-sheet" class="button neutral small" title="用所选纸样新建">新建</button>
+        </div>
+        <div class="swatches">
+          <label><input id="front" type="color" value="#694cbb">正面</label>
+          <label><input id="back" type="color" value="#ffbd85">背面</label>
+        </div>
+        <label class="range-label" for="softness">柔软度 <output id="soft-value">70%</output></label>
+        <input id="softness" type="range" min="5" max="98" value="70">
+        <button id="soften" class="button neutral wide">揉软当前纸样</button>
+      </section>
+      <section>
+        <h2>揉纸工具</h2>
+        <div class="toolset" id="tools" aria-label="选择揉纸手法">
+          <button data-mode="grab" aria-pressed="true"><i>✥</i> 抓拉 <kbd>1</kbd></button>
+          <button data-mode="pin" aria-pressed="false"><i>⊙</i> 固定 <kbd>2</kbd></button>
+          <button data-mode="pinch" aria-pressed="false"><i>⇥</i> 夹捏 <kbd>3</kbd></button>
+          <button data-mode="press" aria-pressed="false"><i>↓</i> 压折 <kbd>4</kbd></button>
+          <button data-mode="lift" aria-pressed="false"><i>↑</i> 挑层 <kbd>5</kbd></button>
+          <button data-mode="tuck" aria-pressed="false"><i>↳</i> 塞纸 <kbd>6</kbd></button>
+          <button data-mode="twist" aria-pressed="false"><i>⤸</i> 扭转 <kbd>7</kbd></button>
+          <button data-mode="orbit" aria-pressed="false"><i>⟳</i> 旋转视角 <kbd>8</kbd></button>
+        </div>
+        <button id="clear-pins" class="text-button" disabled>解除全部固定点</button>
+      </section>
+    </aside>
+    <section class="panel model-panel" aria-labelledby="model-title">
+      <header class="panel-head">
+        <div><p class="panel-kicker"><span></span>3D 工作区</p><h2 id="model-title">立体试作</h2></div>
+        <button class="button neutral small" id="reset-camera">复位视角</button>
+      </header>
+      <div class="viewport model-viewport">
+        <canvas id="model" tabindex="0" aria-label="三维揉纸画布"></canvas>
+        <span class="canvas-label" id="model-label">翻色示例</span>
+        <div class="axes" aria-hidden="true"><b>↗</b><span>3D</span></div>
+        <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button></div>
+      </div>
+      <div class="hint" id="tool-hint">拖动纸面。按住 Shift 拖动可抬高或下压。右键拖动旋转。</div>
+      <div class="panel-foot">
+        <button id="snapshot" class="button primary">复制并展开 <span aria-hidden="true">↗</span></button>
+        <label class="layer">拾取层 <select id="layer"><option value="0">最上层</option><option value="1">第二层</option><option value="2">第三层</option><option value="3">第四层</option></select></label>
+      </div>
+    </section>
+    <section class="panel trace-panel" aria-labelledby="trace-title">
+      <header class="panel-head">
+        <div><p class="panel-kicker"><span></span>2D 工作区</p><h2 id="trace-title">展开副本</h2></div>
+        <div class="version-actions">
+          <select id="versions" aria-label="展开副本版本"><option value="">尚无副本</option></select>
+          <button id="restore-model" class="button neutral small" title="将该副本的立体造型恢复到左侧">恢复立体</button>
+        </div>
+      </header>
+      <div class="viewport trace-viewport">
+        <canvas id="trace" tabindex="0" aria-label="展开折痕描线画布"></canvas>
+        <div class="trace-empty" id="trace-empty" hidden>点击「复制并展开」生成副本</div>
+        <span class="canvas-label" id="trace-label">方纸坐标</span>
+      </div>
+      <div class="trace-settings">
+        <div class="trace-tools" id="trace-tools" aria-label="描线工具">
+          <button data-type="M" aria-pressed="true"><span class="line-sample mountain"></span>山折</button>
+          <button data-type="V" aria-pressed="false"><span class="line-sample valley"></span>谷折</button>
+          <button data-type="U" aria-pressed="false"><span class="line-sample unknown"></span>待定</button>
+          <button data-type="erase" aria-pressed="false">擦除</button>
+        </div>
+        <div class="trace-options">
+          <label for="snap">辅助</label>
+          <select id="snap" aria-label="描线吸附"><option value="none">自由线</option><option value="grid">网格吸附</option><option value="angle">22.5°</option><option value="both">网格 + 22.5°</option></select>
+          <select id="grid" aria-label="网格等分"><option value="4">4 等分</option><option value="8" selected>8 等分</option><option value="16">16 等分</option><option value="32">32 等分</option><option value="40">40 等分</option></select>
+          <label class="check"><input id="show-candidates" type="checkbox" checked>原始痕迹</label>
+        </div>
+      </div>
+      <div class="panel-foot">
+        <details class="export"><summary class="button neutral">导出折痕图 <span aria-hidden="true">⌄</span></summary>
+          <div class="export-menu"><button data-export="cp">CP <small>DEFOX / Oriedita</small></button><button data-export="fold">FOLD <small>折纸软件交换</small></button><button data-export="svg">SVG <small>矢量图</small></button></div>
+        </details>
+        <span id="trace-count" class="meter">0 条描线</span>
+      </div>
+    </section>
+  </div>
+  <footer>
+    <span id="status" role="status">工程保存在此浏览器。</span>
+    <a href="https://note.com/dangerous_fold/n/n580a1e74ca14" target="_blank" rel="noreferrer">2WD Origami Design ↗</a>
+  </footer>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
