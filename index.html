@@ -57,6 +57,11 @@
           <button data-mode="tuck" aria-pressed="false"><i>↳</i> 塞纸 <kbd>6</kbd></button>
           <button data-mode="twist" aria-pressed="false"><i>⤸</i> 扭转 <kbd>7</kbd></button>
           <button data-mode="orbit" aria-pressed="false"><i>⟳</i> 旋转视角 <kbd>8</kbd></button>
+          <button data-mode="sharp" aria-pressed="false" title="拉尖 · 快捷键 9"><i>△</i> 拉尖 <kbd>9</kbd></button>
+        </div>
+        <div id="tip-options" hidden>
+          <label class="range-label" for="tip-width">尖形宽度 <output id="tip-width-value">7%</output></label>
+          <input id="tip-width" type="range" min="4" max="20" value="7" title="参与拉尖的局部纸面宽度">
         </div>
         <button id="clear-pins" class="text-button" disabled>解除全部固定点</button>
       </section>

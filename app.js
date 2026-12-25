@@ -18,18 +18,20 @@ const hints = {
   lift:'用下方「拾取层」选择纸层，再向上拖起选中的位置。',
   tuck:'先选要塞入的边或角，再点击另一张纸层下的目标。先挑开目标区域可留出空间。',
   twist:'抓住要扭转的部位并横向拖动。固定其他部位可集中扭转。',
-  orbit:'拖动旋转视角。滚轮缩放。切回抓拉继续揉纸。'
+  orbit:'拖动旋转视角。滚轮缩放。切回抓拉继续揉纸。',
+  sharp:'靠近纸边会吸附。拖动拉出尖形，左侧可调宽窄。Shift 抬高或下压。'
 };
 const names = {sample:'翻色示例',blank:'空白方纸',base:'对折基本形',soft:'揉软方纸'};
 let sheet = makeSheet('sample'), name = names.sample, models = [], version = '';
-let mode = 'grab', traceType = 'M', gesture, traceGesture, firstPick, hoveredLine;
+let mode = 'grab', traceType = 'M', gesture, traceGesture, firstPick, hoveredLine, hoverEdge;
 let view, drawing, traceView;
-let undoStack = [], redoStack = [], saveTimer, frame, dragFrame;
+let undoStack = [], redoStack = [], saveTimer, frame, dragFrame, traceDirty;
 let loading = false;
 let colors = {front:'#694cbb',back:'#ffbd85'};
-let softness = .7, stretch = .05;
+let softness = .7, stretch = .05, tipWidth = .07;
+const isPull = mode => mode === 'grab' || mode === 'sharp';
 
-function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness,stretch}; }
+function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness,stretch,tipWidth}; }
 
 function validate(data) {
   const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
@@ -57,7 +59,8 @@ function restore(data) {
   version=models.some(v=>v.id===data.selected)?data.selected:models.at(-1)?.id || '';
   colors={...data.colors}; softness=clamp(data.softness,.05,.98);
   stretch=Number.isFinite(data.stretch)?clamp(data.stretch,0,.12):.05;
-  firstPick=undefined; gesture=undefined; traceGesture=undefined;
+  tipWidth=Number.isFinite(data.tipWidth)?clamp(data.tipWidth,.04,.20):.07;
+  firstPick=undefined; hoverEdge=undefined; gesture=undefined; traceGesture=undefined;
   updateControls();
   render();
 }
@@ -105,6 +108,8 @@ function updateControls() {
   $('soft-value').value=Math.round(softness*100)+'%';
   $('stretch').value=Math.round(stretch*100);
   $('stretch-value').value=Math.round(stretch*100)+'%';
+  $('tip-width').value=Math.round(tipWidth*100);
+  $('tip-width-value').value=Math.round(tipWidth*100)+'%';
   $('model-label').textContent=name;
   $('trace-count').textContent=(chosen()?.lines.length || 0)+' 条描线';
   $('restore-model').disabled=!chosen();
@@ -156,11 +161,14 @@ function paintModel() {
   ctx.shadowColor='#36204b45';ctx.shadowBlur=17;ctx.shadowOffsetY=13;ctx.shadowOffsetX=7;
   ctx.drawImage(paperLayer,0,0,model.width/density,model.height/density);
   ctx.restore();
-  if (gesture?.mode==='grab' && gesture.moved) {
+  if (gesture && isPull(gesture.mode) && gesture.moved) {
     const from=project(gesture.original[gesture.center]).slice(0,2);
     const to=pts[gesture.center].slice(0,2);
     drawLine(ctx,from,to,'#533b78',1.4,[3,4],.8);
     marker(ctx,to,'#fff6ff','#5a369d');
+  }
+  if (mode==='sharp' && !gesture && hoverEdge!==undefined && pts[hoverEdge]) {
+    marker(ctx,pts[hoverEdge],'#ffddaa','#6e4087');
   }
   for (const i of sheet.pins.keys()) marker(ctx,pts[i],'#fff6ff','#5a369d');
   if (firstPick !== undefined && pts[firstPick]) marker(ctx,pts[firstPick],'#ffdfb4','#723f44');
@@ -210,16 +218,24 @@ function paintInk(ctx,at,{a,b,type},width,alpha=1) {
   drawLine(ctx,at(a),at(b),ink[type]||ink.U,width,type==='V'?[6,4]:type==='U'?[2,4]:[],alpha);
 }
 function render() {
+  traceDirty=true;
+  renderModel();
+}
+function renderModel() {
   if(frame) return;
-  frame=requestAnimationFrame(()=>{ frame=0;paintModel();paintTrace(); });
+  frame=requestAnimationFrame(()=>{
+    frame=0;
+    paintModel();
+    if(traceDirty){traceDirty=false;paintTrace();}
+  });
 }
 function local(event,canvas) {
   const bounds=canvas.getBoundingClientRect();
   return [event.clientX-bounds.left,event.clientY-bounds.top];
 }
-function hit([x,y], depth) {
-  if (!drawing?.length) return;
+function surfaceHits([x,y]) {
   const found=[];
+  if (!drawing?.length) return found;
   for(const {points,triangle,i} of drawing) {
     const [a,b,c]=points;
     const den=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
@@ -232,7 +248,10 @@ function hit([x,y], depth) {
     found.push({i,vertex:triangle[weights.indexOf(Math.max(...weights))],z});
   }
   found.sort((a,b)=>b.z-a.z);
-  const distinct=found.filter((item,i)=>i===0||Math.abs(item.z-found[i-1].z)>.002);
+  return found.filter((item,i)=>i===0||Math.abs(item.z-found[i-1].z)>.002);
+}
+function hit([x,y], depth) {
+  const distinct=surfaceHits([x,y]);
   if (distinct[depth]) return distinct[depth].vertex;
   if (depth>0) return;
   let best, distance=13;
@@ -240,6 +259,26 @@ function hit([x,y], depth) {
     const p=view.project(point),d=Math.hypot(x-p[0],y-p[1]);
     if(d<distance) {distance=d;best=i;}
   });
+  return best;
+}
+
+function pickEdge(position, layer) {
+  let best, limit=25;
+  for(const edge of sheet.edges) {
+    if(edge.other!==undefined) continue;
+    const a=view.project(sheet.pos[edge.a]), b=view.project(sheet.pos[edge.b]);
+    const delta=[b[0]-a[0],b[1]-a[1]];
+    const offset=[position[0]-a[0],position[1]-a[1]];
+    const t=clamp(dot(offset,delta)/(dot(delta,delta)||1),0,1);
+    const [x,y,z]=mix(a,b,t);
+    const distance=Math.hypot(position[0]-x,position[1]-y);
+    if(distance>=limit) continue;
+    const surfaces=surfaceHits([x,y]);
+    const above=surfaces.filter(hit=>hit.z>z+.0015).length;
+    if(above!==layer) continue;
+    best=t<=.5?edge.a:edge.b;
+    limit=distance;
+  }
   return best;
 }
 
@@ -251,9 +290,11 @@ function startGesture(event) {
     model.setPointerCapture(event.pointerId);
     return;
   }
-  const i=hit(position,+$('layer').value);
+  const layer=+$('layer').value;
+  const i=mode==='sharp'?pickEdge(position,layer):hit(position,layer);
   if(i===undefined) {
-    status.textContent=+$('layer').value?'这里没有所选层。换回最上层或换一个重叠处。':'请从纸面上开始操作。';
+    status.textContent=mode==='sharp'?'请靠近所选纸层的纸边或纸角。':
+      layer?'这里没有所选层。换回最上层或换一个重叠处。':'请从纸面上开始操作。';
     return;
   }
   const before=state();
@@ -273,8 +314,8 @@ function startGesture(event) {
   if ((mode==='pinch'||mode==='tuck')&&firstPick===i) {firstPick=undefined;render();return;}
   const center=mode==='tuck'?firstPick:i;
   const [u,v]=sheet.uv[center];
-  const tip=mode==='grab'&&Math.min(u,1-u,v,1-v)<.025;
-  const radius=mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:tip?.085:.1;
+  const tip=mode==='sharp'||(mode==='grab'&&Math.min(u,1-u,v,1-v)<.025);
+  const radius=mode==='sharp'?tipWidth:mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:tip?.085:.1;
   const group=[];
   sheet.uv.forEach((uv,j)=>{
     const d=length(sub(uv,sheet.uv[center]));
@@ -292,7 +333,7 @@ function startGesture(event) {
   if (mode==='tuck') {
     anchors.set(i,sheet.pos[i].slice());
   }
-  gesture={mode,position,before,center,i,target,tip,group,anchors,original:sheet.pos.map(p=>p.slice()),moved:false};
+  gesture={mode,position,before,center,i,target,tip,group,anchors,targets:new Map(),original:sheet.pos.map(p=>p.slice()),moved:false};
   model.setPointerCapture(event.pointerId);
 }
 
@@ -303,7 +344,7 @@ function dragGesture(event, force=false) {
   if(g.mode==='orbit') {
     camera.yaw=g.camera.yaw+dx*.008;
     camera.pitch=clamp(g.camera.pitch+dy*.008,-2.9,2.9);
-    render();
+    renderModel();
     return;
   }
   if (!force && Math.hypot(dx,dy)<3 && !g.moved) return;
@@ -312,15 +353,17 @@ function dragGesture(event, force=false) {
   let delta=plane;
   let spin=0;
   const origin=g.original[g.center];
-  if (g.mode==='grab') {
+  if (isPull(g.mode)) {
     if (event.shiftKey) {
       delta=add(scale(view.right,dx/view.size),scale(view.forward,-dy/view.size));
     } else if (g.tip) {
       // A small lift lets a pulled edge form a 3D tip instead of only sliding on its plane.
-      delta=add(plane,scale(view.forward,Math.min(length(plane)*.23,.11)));
+      const lift=g.mode==='sharp'?.40:.23;
+      delta=add(plane,scale(view.forward,Math.min(length(plane)*lift,g.mode==='sharp'?.23:.11)));
     }
     const travel=length(delta);
-    if (travel>.63) delta=scale(delta,.63/travel);
+    const maxTravel=g.mode==='sharp'?.79:.63;
+    if (travel>maxTravel) delta=scale(delta,maxTravel/travel);
   }
   if (g.mode==='press') delta=add(scale(plane,.24),scale(view.forward,-clamp((Math.abs(dy)+Math.abs(dx)*.6+11)/view.size,.04,.42)));
   if (g.mode==='lift') delta=add(scale(plane,.26),scale(view.forward,clamp((Math.abs(dy)+Math.abs(dx)*.3+12)/view.size,.04,.53)));
@@ -335,11 +378,20 @@ function dragGesture(event, force=false) {
     const old=g.original[index];
     const turned=spin?rotate(old,origin,view.forward,spin*weight):old;
     const goal=add(turned,scale(delta,weight));
-    const follow=g.mode==='grab'?(index===g.center?1:.83):g.mode==='tuck'?.38:.61;
+    const follow=isPull(g.mode)?(index===g.center?1:.83):g.mode==='tuck'?.38:.61;
     if (!handles.has(index)) handles.set(index,mix(sheet.pos[index],goal,follow));
   }
-  sheet.relax(handles,g.tip?14:9,softness,true,stretch);
-  render();
+  // Subdivide large pointer jumps so contact can react between positions.
+  const distance=Math.max(0,...g.group.map(([i])=>length(sub(handles.get(i),g.targets.get(i)||g.original[i]))));
+  const steps=clamp(Math.ceil(distance/.095),1,5);
+  for(let step=1;step<=steps;step++) {
+    const staged=new Map(g.anchors);
+    for(const [i,target] of handles) staged.set(i,mix(g.targets.get(i)||g.original[i],target,step/steps));
+    const iterations=step===steps?(g.tip?12:8):4;
+    sheet.relax(staged,iterations,softness,true,stretch);
+  }
+  g.targets=handles;
+  renderModel();
 }
 
 function finishGesture(event) {
@@ -358,9 +410,10 @@ function finishGesture(event) {
   }
   if (g.before&&g.moved) {
     sheet.remember(.29-softness*.12);
-    if (g.mode==='grab') {
+    if (isPull(g.mode)) {
       const held=new Map(g.anchors);
-      const retained=mix(g.original[g.center],sheet.pos[g.center],g.tip?.92:.82);
+      const keep=g.mode==='sharp'?.97:g.tip?.92:.82;
+      const retained=mix(g.original[g.center],sheet.pos[g.center],keep);
       held.set(g.center,retained);
       sheet.relax(held,11,softness,true,stretch);
       sheet.remember(.23-softness*.07);
@@ -370,7 +423,7 @@ function finishGesture(event) {
     }
     sheet.remember(.29-softness*.12);
     if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
-    change(g.before,'已定形。可以继续揉纸，或复制并展开查看痕迹。');
+    change(g.before,g.mode==='sharp'?'尖形已定形。可继续拉尖，或复制并展开。':'已定形。可以继续揉纸，或复制并展开查看痕迹。');
   }
   gesture=undefined;
   render();
@@ -433,9 +486,19 @@ trace.addEventListener('pointerleave',()=>{hoveredLine=undefined;render();});
 
 model.addEventListener('pointerdown',startGesture);
 model.addEventListener('pointermove',event=>{
-  if (!gesture) return;
+  if (!gesture && (mode!=='sharp'||!view)) return;
   cancelAnimationFrame(dragFrame);
-  dragFrame=requestAnimationFrame(()=>{dragFrame=0;dragGesture(event);});
+  dragFrame=requestAnimationFrame(()=>{
+    dragFrame=0;
+    if(gesture) dragGesture(event);
+    else if(mode==='sharp'&&view) {
+      const next=pickEdge(local(event,model),+$('layer').value);
+      if(next!==hoverEdge){hoverEdge=next;renderModel();}
+    }
+  });
+});
+model.addEventListener('pointerleave',()=>{
+  if(!gesture){cancelAnimationFrame(dragFrame);dragFrame=0;hoverEdge=undefined;renderModel();}
 });
 model.addEventListener('pointerup',finishGesture);
 model.addEventListener('pointercancel',finishGesture);
@@ -444,10 +507,11 @@ model.addEventListener('wheel',event=>{
   event.preventDefault(); zoom(Math.exp(-event.deltaY*.0013));
 },{passive:false});
 
-function zoom(amount) { camera.zoom=clamp(camera.zoom*amount,.48,3.4);render(); }
+function zoom(amount) { camera.zoom=clamp(camera.zoom*amount,.48,3.4);hoverEdge=undefined;renderModel(); }
 $('zoom-out').onclick=()=>zoom(1/1.18);
 $('zoom-in').onclick=()=>zoom(1.18);
-$('reset-camera').onclick=()=>{Object.assign(camera,cameraHome);render();};
+$('reset-camera').onclick=()=>{Object.assign(camera,cameraHome);hoverEdge=undefined;renderModel();};
+$('layer').onchange=()=>{hoverEdge=undefined;renderModel();};
 $('snapshot').onclick=()=>{
   if(loading||gesture)return;
   const before=state();
@@ -475,7 +539,7 @@ $('clear-pins').onclick=()=>{
 $('new-sheet').onclick=()=>{
   if(loading||gesture)return;
   const before=state(), kind=$('start').value;
-  sheet=makeSheet(kind);name=names[kind];firstPick=undefined;
+  sheet=makeSheet(kind);name=names[kind];firstPick=undefined;hoverEdge=undefined;
   if(kind==='soft') sheet.soften(1.6);
   change(before,'已换纸。此前的展开副本仍可切换查看。');
 };
@@ -501,11 +565,17 @@ $('stretch').oninput=event=>{
   beforeStretch ||= state();stretch=Number(event.target.value)/100;$('stretch-value').value=event.target.value+'%';
 };
 $('stretch').onchange=()=>{if(beforeStretch)change(beforeStretch);beforeStretch=undefined;};
+let beforeTipWidth;
+$('tip-width').oninput=event=>{
+  beforeTipWidth ||= state();tipWidth=Number(event.target.value)/100;$('tip-width-value').value=event.target.value+'%';
+};
+$('tip-width').onchange=()=>{if(beforeTipWidth)change(beforeTipWidth);beforeTipWidth=undefined;};
 for(const key of ['snap','grid','show-candidates']) $(key).onchange=render;
 function setMode(which) {
   if(!which||gesture)return;
-  mode=which;firstPick=undefined;
+  mode=which;firstPick=undefined;hoverEdge=undefined;
   document.querySelectorAll('[data-mode]').forEach(button=>button.setAttribute('aria-pressed',button.dataset.mode===mode));
+  $('tip-options').hidden=mode!=='sharp';
   $('tool-hint').textContent=hints[mode];render();
 }
 $('tools').onclick=event=>setMode(event.target.closest('[data-mode]')?.dataset.mode);
@@ -521,7 +591,7 @@ document.addEventListener('keydown',event=>{
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'){event.preventDefault();event.shiftKey?$('redo').click():$('undo').click();return;}
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='y'){event.preventDefault();$('redo').click();return;}
   if(event.key==='Escape'){firstPick=undefined;traceGesture=undefined;render();}
-  if(/^[1-8]$/.test(event.key)) setMode(Object.keys(hints)[Number(event.key)-1]);
+  if(/^[1-9]$/.test(event.key)) setMode(Object.keys(hints)[Number(event.key)-1]);
 });
 function download(content,filename,type) {
   const url=URL.createObjectURL(new Blob([content],{type}));

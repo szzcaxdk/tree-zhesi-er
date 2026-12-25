@@ -65,6 +65,7 @@ input[type=range] { width:100%; margin:6px 0 0; accent-color:var(--violet); }
 .toolset button i { font: normal 16px/1 sans-serif; width:17px; text-align:center; }
 .toolset button:hover, .trace-tools button:hover { background:#f5f1f9; }
 .toolset button[aria-pressed=true], .trace-tools button[aria-pressed=true] { background:var(--pale); color:#4e318c; font-weight:720; }
+#tip-options { margin:9px 1px 0; }
 kbd { display:none; }
 .text-button { text-align:left; margin-top:8px; padding:5px 3px; text-decoration:underline; text-underline-offset:3px; }
 .panel { display:flex; flex-direction:column; }

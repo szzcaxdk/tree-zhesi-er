@@ -120,6 +120,7 @@ export class Sheet {
   relax(handles, iterations, softness, collisions = true, stretch = 0) {
     const pinned = new Map([...this.pins, ...handles]);
     const p = this.pos;
+    const previous = collisions ? p.map(point=>point.slice()) : undefined;
     const distance = (a, b, target, strength, slack = 0) => {
       const wa = pinned.has(a) ? 0 : 1, wb = pinned.has(b) ? 0 : 1;
       if (!wa && !wb) return;
@@ -138,21 +139,26 @@ export class Sheet {
       for (const e of this.edges) {
         if (e.d !== undefined) distance(e.c,e.d,e.plastic ?? e.bend, e.plastic === undefined ? .22*(1-softness)+.015 : .34);
       }
-      if (collisions && iteration % 3 === 1) this.contact(pinned);
+      if (collisions && iteration % 3 === 1) this.contact(pinned,previous);
     }
   }
 
-  contact(pinned) {
-    // Local point/triangle contact. The unfolded UVs exclude immediate mesh neighbours.
-    const cellSize = .07, gap = .009;
+  contact(pinned,previous) {
+    // Local point/triangle contact, with the preceding step as the side reference.
+    const cellSize = .09, gap = .009, range = .032;
     const cell = p => p.map(v => Math.floor(v/cellSize));
-    const key = (x,y,z) => x + ':' + y + ':' + z;
+    const key = (x,y,z) => (x*4096+y)*4096+z;
     const bins = new Map();
     const p = this.pos;
-    this.tris.forEach((triangle, face) => {
-      const pts = triangle.map(i => p[i]);
-      const lo = cell([0,1,2].map(k => Math.min(...pts.map(v => v[k]))-gap));
-      const hi = cell([0,1,2].map(k => Math.max(...pts.map(v => v[k]))+gap));
+    this.tris.forEach(triangle => {
+      const [i,j,k]=triangle;
+      const a=p[i],b=p[j],c=p[k],ab=sub(b,a),ac=sub(c,a);
+      const aa=dot(ab,ab), bb=dot(ab,ac), cc=dot(ac,ac), den=aa*cc-bb*bb;
+      if(den<1e-12) return;
+      const n=scale(cross(ab,ac),1/Math.sqrt(den));
+      const face={triangle,a:a.slice(),ab,ac,n,aa,bb,cc,den,priorNormal:undefined};
+      const lo = cell([0,1,2].map(k => Math.min(a[k],b[k],c[k])-range));
+      const hi = cell([0,1,2].map(k => Math.max(a[k],b[k],c[k])+range));
       if (hi.some((value,k) => value-lo[k] > 5)) return;
       for (let x=lo[0]; x<=hi[0]; x++) for (let y=lo[1]; y<=hi[1]; y++) {
         for (let z=lo[2]; z<=hi[2]; z++) {
@@ -164,20 +170,25 @@ export class Sheet {
     });
     p.forEach((point, i) => {
       if (pinned.has(i)) return;
+      const [u0,v0]=this.uv[i];
       for (const face of bins.get(key(...cell(point))) || []) {
-        const t = this.tris[face];
-        if (t.some(j => length(sub(this.uv[i],this.uv[j])) < .04)) continue;
-        const [a,b,c] = t.map(j => p[j]);
-        const ab=sub(b,a), ac=sub(c,a), ap=sub(point,a);
-        const n=unit(cross(ab,ac)), h=dot(ap,n);
-        if (Math.abs(h) >= gap || !length(n)) continue;
-        const aa=dot(ab,ab), bb=dot(ab,ac), cc=dot(ac,ac);
-        const den=aa*cc-bb*bb;
-        if (den < 1e-12) continue;
-        const u=(cc*dot(ap,ab)-bb*dot(ap,ac))/den;
-        const v=(aa*dot(ap,ac)-bb*dot(ap,ab))/den;
+        const {triangle,a,ab,ac,n,aa,bb,cc,den}=face;
+        const x=point[0]-a[0],y=point[1]-a[1],z=point[2]-a[2];
+        const h=x*n[0]+y*n[1]+z*n[2];
+        if(Math.abs(h)>=range || triangle.some(j=>{
+          const [u,v]=this.uv[j];
+          return (u-u0)**2+(v-v0)**2<.0016;
+        })) continue;
+        const alongAB=x*ab[0]+y*ab[1]+z*ab[2],alongAC=x*ac[0]+y*ac[1]+z*ac[2];
+        const u=(cc*alongAB-bb*alongAC)/den;
+        const v=(aa*alongAC-bb*alongAB)/den;
         if (u < 0 || v < 0 || u+v > 1) continue;
-        const correction=(h < 0 ? -gap-h : gap-h)*.8;
+        const priorNormal=face.priorNormal ||= triangleNormal(previous,triangle);
+        const oldGap=dot(sub(previous[i],previous[triangle[0]]),priorNormal);
+        const previousSide=Math.abs(oldGap)>.002 && Math.abs(oldGap)<.09 && dot(n,priorNormal)>.4;
+        const side=(previousSide?oldGap:h)<0?-1:1;
+        if(h*side>=gap) continue;
+        const correction=clamp((side*gap-h)*.8,-.027,.027);
         for (let k=0;k<3;k++) point[k] += n[k]*correction;
       }
     });
