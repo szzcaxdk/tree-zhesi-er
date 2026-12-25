@@ -81,11 +81,16 @@ export class Sheet {
     (data.memory || []).forEach(([i, angle, bend]) => {
       if (this.edges[i]?.d !== undefined) Object.assign(this.edges[i], {angle, plastic: bend});
     });
+    for (const [i, edgeLength, bendLength] of data.shape || []) {
+      const edge=this.edges[i];
+      if(edge) Object.assign(edge,{shapeLength:edgeLength,shapeBend:bendLength ?? undefined});
+    }
   }
 
   data() {
     return structuredClone({uv: this.uv, pos: this.pos, tris: this.tris, pins: [...this.pins],
-      memory: this.edges.flatMap((e, i) => e.angle === undefined ? [] : [[i,e.angle,e.plastic]])});
+      memory: this.edges.flatMap((e, i) => e.angle === undefined ? [] : [[i,e.angle,e.plastic]]),
+      shape: this.edges.flatMap((e,i) => e.shapeLength===undefined?[]:[[i,e.shapeLength,e.shapeBend ?? null]])});
   }
 
   angle(edge, normals) {
@@ -117,7 +122,23 @@ export class Sheet {
     return this.tris.map(t => triangleNormal(this.pos, t));
   }
 
-  relax(handles, iterations, softness, collisions = true, stretch = 0) {
+  setShape(amount, previous) {
+    if(!amount) return;
+    const changed=this.pos.map((p,i)=>length(sub(p,previous[i]))>.0003);
+    for(const e of this.edges) {
+      if(!changed[e.a]&&!changed[e.b]&&!changed[e.c]&&!changed[e.d]) continue;
+      const rest=e.shapeLength ?? e.rest;
+      const current=Math.max(.00001,length(sub(this.pos[e.a],this.pos[e.b])));
+      const bendRest=e.shapeBend ?? e.plastic ?? e.bend;
+      const currentBend=e.d===undefined?undefined:length(sub(this.pos[e.c],this.pos[e.d]));
+      if(e.shapeLength===undefined&&Math.abs(current-rest)<.0002&&
+        (currentBend===undefined||Math.abs(currentBend-bendRest)<.0002)) continue;
+      e.shapeLength=rest+(current-rest)*amount;
+      if(currentBend!==undefined) e.shapeBend=bendRest+(currentBend-bendRest)*amount;
+    }
+  }
+
+  relax(handles, iterations, softness, collisions = true, stretch = 0, sculpt = 0) {
     const pinned = new Map([...this.pins, ...handles]);
     const p = this.pos;
     const previous = collisions ? p.map(point=>point.slice()) : undefined;
@@ -133,11 +154,16 @@ export class Sheet {
       p[a][1] += dy*correction*wa; p[b][1] -= dy*correction*wb;
       p[a][2] += dz*correction*wa; p[b][2] -= dz*correction*wb;
     };
+    const tension=.94*(1-sculpt*.72);
+    const bending=1-sculpt*.64;
     for (let iteration = 0; iteration < iterations; iteration++) {
       for (const [i, target] of pinned) p[i] = target.slice();
-      for (const e of this.edges) distance(e.a,e.b,e.rest,.94,stretch);
+      for (const e of this.edges) distance(e.a,e.b,e.shapeLength ?? e.rest,tension,stretch);
       for (const e of this.edges) {
-        if (e.d !== undefined) distance(e.c,e.d,e.plastic ?? e.bend, e.plastic === undefined ? .22*(1-softness)+.015 : .34);
+        if (e.d !== undefined) {
+          const stiffness=e.plastic===undefined?.22*(1-softness)+.015:.34;
+          distance(e.c,e.d,e.shapeBend ?? e.plastic ?? e.bend,stiffness*bending);
+        }
       }
       if (collisions && iteration % 3 === 1) this.contact(pinned,previous);
     }

@@ -1,6 +1,6 @@
 import {Sheet, makeSheet, add, sub, dot, scale, rotate, mix, length, clamp} from './engine.js';
 import {importPattern, exportPattern, ink} from './interop.js';
-import {rasterize} from './raster.js';
+import {rasterize, cleanColorIslands} from './raster.js';
 
 const $ = id => document.getElementById(id);
 const model = $('model'), trace = $('trace'), status = $('status');
@@ -9,7 +9,7 @@ const cameraHome = {yaw:-.32, pitch:.49, zoom:1};
 const camera = {...cameraHome};
 const paperLayer = document.createElement('canvas');
 const paperContext = paperLayer.getContext('2d');
-let paperPixels, paperDepths;
+let paperPixels, paperDepths, paperSides, paperQueue;
 const hints = {
   grab:'捏住纸边或纸角向外拖可拉尖。Shift 抬高或下压，右键旋转。',
   pin:'点击固定一点。再点该点可解除。固定点在揉纸时保持原位。',
@@ -28,10 +28,10 @@ let view, drawing, traceView;
 let undoStack = [], redoStack = [], saveTimer, frame, dragFrame, traceDirty;
 let loading = false;
 let colors = {front:'#694cbb',back:'#ffbd85'};
-let softness = .7, stretch = .05, tipWidth = .07;
+let softness = .7, stretch = .05, tipWidth = .07, plasticity = 1;
 const isPull = mode => mode === 'grab' || mode === 'sharp';
 
-function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness,stretch,tipWidth}; }
+function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.data(),models:structuredClone(models),selected:version,colors:{...colors},softness,stretch,tipWidth,plasticity}; }
 
 function validate(data) {
   const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
@@ -40,7 +40,9 @@ function validate(data) {
     s.uv.every(p=>point(p,2)) && s.pos.every(p=>point(p,3)) && s.tris?.length > 0 &&
     s.tris.every(t=>Array.isArray(t)&&t.length===3&&t.every(i=>Number.isInteger(i)&&i>=0&&i<s.uv.length)) &&
     (s.pins||[]).every(([i,p])=>Number.isInteger(i)&&i>=0&&i<s.uv.length&&point(p,3)) &&
-    (s.memory||[]).every(([i,a,b])=>Number.isInteger(i)&&i>=0&&Number.isFinite(a)&&Number.isFinite(b));
+    (s.memory||[]).every(([i,a,b])=>Number.isInteger(i)&&i>=0&&Number.isFinite(a)&&Number.isFinite(b)) &&
+    (s.shape||[]).every(([i,a,b])=>Number.isInteger(i)&&i>=0&&Number.isFinite(a)&&a>0&&
+      (b===null||(Number.isFinite(b)&&b>=0)));
   if (data?.format !== 'tree-zhesi-er' || data.version!==1 || !mesh(data.sheet) ||
     !Array.isArray(data.models) || data.models.length>30 || typeof data.name!=='string' ||
     !validColors(data.colors) ||
@@ -60,6 +62,7 @@ function restore(data) {
   colors={...data.colors}; softness=clamp(data.softness,.05,.98);
   stretch=Number.isFinite(data.stretch)?clamp(data.stretch,0,.12):.05;
   tipWidth=Number.isFinite(data.tipWidth)?clamp(data.tipWidth,.04,.20):.07;
+  plasticity=Number.isFinite(data.plasticity)?clamp(data.plasticity,0,1):1;
   firstPick=undefined; hoverEdge=undefined; gesture=undefined; traceGesture=undefined;
   updateControls();
   render();
@@ -92,7 +95,7 @@ function snapshot(lines=[]) {
   const index=models.length+1;
   if (models.length>=30) { status.textContent='工程最多保存 30 个副本。请先下载工程。'; return; }
   const item={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),name:'副本 '+index,
-    sheet:sheet.data(),colors:{...colors},softness,stretch,candidates:sheet.candidates(),lines:structuredClone(lines)};
+    sheet:sheet.data(),colors:{...colors},softness,stretch,plasticity,candidates:sheet.candidates(),lines:structuredClone(lines)};
   models.push(item);
   version=item.id;
   return item;
@@ -110,6 +113,8 @@ function updateControls() {
   $('stretch-value').value=Math.round(stretch*100)+'%';
   $('tip-width').value=Math.round(tipWidth*100);
   $('tip-width-value').value=Math.round(tipWidth*100)+'%';
+  $('plasticity').value=Math.round(plasticity*100);
+  $('plasticity-value').value=Math.round(plasticity*100)+'%';
   $('model-label').textContent=name;
   $('trace-count').textContent=(chosen()?.lines.length || 0)+' 条描线';
   $('restore-model').disabled=!chosen();
@@ -147,15 +152,19 @@ function paintModel() {
     const light=dot(facing?n:scale(n,-1),[-.40,.17,.86]);
     const tone=.83+light*.19;
     const color=(facing?front:back).map(c=>Math.round(clamp(c*tone+9,0,255)));
-    return {triangle,i,points:triangle.map(j=>pts[j]),color};
+    return {triangle,i,points:triangle.map(j=>pts[j]),color,side:facing?1:2};
   });
   if (!paperPixels || paperLayer.width!==model.width || paperLayer.height!==model.height) {
     paperLayer.width=model.width;
     paperLayer.height=model.height;
     paperPixels=paperContext.createImageData(model.width,model.height);
     paperDepths=new Float64Array(model.width*model.height);
+    paperSides=new Uint8Array(model.width*model.height);
+    paperQueue=new Int32Array(model.width*model.height);
   }
-  rasterize(drawing,model.width,model.height,density,paperPixels.data,paperDepths);
+  const bounds=rasterize(drawing,model.width,model.height,density,paperPixels.data,paperDepths,paperSides);
+  if(colors.front!==colors.back) cleanColorIslands(paperPixels.data,paperSides,paperQueue,model.width,model.height,
+    bounds,Math.min(2500,Math.round((size*density)**2*.004)));
   paperContext.putImageData(paperPixels,0,0);
   ctx.save();
   ctx.shadowColor='#36204b45';ctx.shadowBlur=17;ctx.shadowOffsetY=13;ctx.shadowOffsetX=7;
@@ -315,11 +324,15 @@ function startGesture(event) {
   const center=mode==='tuck'?firstPick:i;
   const [u,v]=sheet.uv[center];
   const tip=mode==='sharp'||(mode==='grab'&&Math.min(u,1-u,v,1-v)<.025);
-  const radius=mode==='sharp'?tipWidth:mode==='twist'?.24:mode==='press'?.17:mode==='tuck'?.12:tip?.085:.1;
+  const radius=mode==='sharp'?Math.max(.19,tipWidth*1.5):mode==='grab'?.18+.11*plasticity:
+    mode==='twist'?.24:mode==='press'?.185:mode==='tuck'?.12:.15;
   const group=[];
   sheet.uv.forEach((uv,j)=>{
     const d=length(sub(uv,sheet.uv[center]));
-    if(d<=radius&&!sheet.pins.has(j)) group.push([j,tip?(1-d/radius)**2:1-.65*d/radius]);
+    if(d>=radius||sheet.pins.has(j)) return;
+    const t=1-d/radius, shoulder=t*t*(3-2*t);
+    const core=Math.max(0,1-d/(mode==='sharp'?tipWidth:.10));
+    group.push([j,tip?.65*core*core+.35*shoulder:shoulder]);
   });
   const target=mode==='pinch'||mode==='tuck'?firstPick:undefined;
   const anchors = new Map();
@@ -348,6 +361,8 @@ function dragGesture(event, force=false) {
     return;
   }
   if (!force && Math.hypot(dx,dy)<3 && !g.moved) return;
+  if (!force&&g.last?.[0]===dx&&g.last[1]===dy&&g.last[2]===event.shiftKey) return;
+  g.last=[dx,dy,event.shiftKey];
   g.moved=true;
   const plane=add(scale(view.right,dx/view.size),scale(view.up,-dy/view.size));
   let delta=plane;
@@ -362,7 +377,7 @@ function dragGesture(event, force=false) {
       delta=add(plane,scale(view.forward,Math.min(length(plane)*lift,g.mode==='sharp'?.23:.11)));
     }
     const travel=length(delta);
-    const maxTravel=g.mode==='sharp'?.79:.63;
+    const maxTravel=(g.mode==='sharp'?.79:.63)+.35*plasticity;
     if (travel>maxTravel) delta=scale(delta,maxTravel/travel);
   }
   if (g.mode==='press') delta=add(scale(plane,.24),scale(view.forward,-clamp((Math.abs(dy)+Math.abs(dx)*.6+11)/view.size,.04,.42)));
@@ -388,7 +403,7 @@ function dragGesture(event, force=false) {
     const staged=new Map(g.anchors);
     for(const [i,target] of handles) staged.set(i,mix(g.targets.get(i)||g.original[i],target,step/steps));
     const iterations=step===steps?(g.tip?12:8):4;
-    sheet.relax(staged,iterations,softness,true,stretch);
+    sheet.relax(staged,iterations,softness,true,stretch,plasticity);
   }
   g.targets=handles;
   renderModel();
@@ -409,18 +424,9 @@ function finishGesture(event) {
     if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
   }
   if (g.before&&g.moved) {
-    sheet.remember(.29-softness*.12);
-    if (isPull(g.mode)) {
-      const held=new Map(g.anchors);
-      const keep=g.mode==='sharp'?.97:g.tip?.92:.82;
-      const retained=mix(g.original[g.center],sheet.pos[g.center],keep);
-      held.set(g.center,retained);
-      sheet.relax(held,11,softness,true,stretch);
-      sheet.remember(.23-softness*.07);
-      sheet.relax(g.anchors,g.tip?5:8,softness,true,stretch);
-    } else {
-      sheet.relax(g.anchors,16,softness,true,stretch);
-    }
+    sheet.setShape(plasticity,g.original);
+    const rebound=Math.round(14*(1-plasticity));
+    if(rebound) sheet.relax(g.anchors,rebound,softness,true,stretch);
     sheet.remember(.29-softness*.12);
     if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
     change(g.before,g.mode==='sharp'?'尖形已定形。可继续拉尖，或复制并展开。':'已定形。可以继续揉纸，或复制并展开查看痕迹。');
@@ -530,6 +536,7 @@ $('restore-model').onclick=()=>{
   if(item.colors) colors={...item.colors};
   if(item.softness!==undefined) softness=clamp(item.softness,.05,.98);
   if(Number.isFinite(item.stretch)) stretch=clamp(item.stretch,0,.12);
+  if(Number.isFinite(item.plasticity)) plasticity=clamp(item.plasticity,0,1);
   firstPick=undefined;
   change(before,'已恢复这个副本的立体试作。');
 };
@@ -546,6 +553,7 @@ $('new-sheet').onclick=()=>{
 $('soften').onclick=()=>{
   if(loading||gesture)return;
   const before=state();sheet.soften(softness*1.85);
+  sheet.setShape(plasticity,before.sheet.pos);
   change(before,'已揉软纸张。可在展开副本中关闭或查看这些细痕。');
 };
 $('undo').onclick=()=>history(undoStack,redoStack);
@@ -565,6 +573,11 @@ $('stretch').oninput=event=>{
   beforeStretch ||= state();stretch=Number(event.target.value)/100;$('stretch-value').value=event.target.value+'%';
 };
 $('stretch').onchange=()=>{if(beforeStretch)change(beforeStretch);beforeStretch=undefined;};
+let beforePlasticity;
+$('plasticity').oninput=event=>{
+  beforePlasticity ||= state();plasticity=Number(event.target.value)/100;$('plasticity-value').value=event.target.value+'%';
+};
+$('plasticity').onchange=()=>{if(beforePlasticity)change(beforePlasticity);beforePlasticity=undefined;};
 let beforeTipWidth;
 $('tip-width').oninput=event=>{
   beforeTipWidth ||= state();tipWidth=Number(event.target.value)/100;$('tip-width-value').value=event.target.value+'%';

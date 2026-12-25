@@ -6,7 +6,7 @@
 
 ## 操作
 
-1. 打开翻色示例、空白方纸、揉软方纸或对折基本形。分别设置正反面颜色及纸张柔软度。延展余量控制拉伸时网格边可保留的延展程度。
+1. 打开翻色示例、空白方纸、揉软方纸或对折基本形。分别设置正反面颜色及纸张柔软度。塑性默认 100%，保留松手前的形状。调低后会回弹。延展余量控制施力时网格边可伸长的范围。
 2. 右键拖动旋转相机，滚轮缩放。左侧工具对应数字键 1–9。选择「拉尖」后，光标接近纸边会显示吸附点。拖动吸附点拉尖，可调参与变形的纸面宽度。按住 Shift 拖动可以抬高或下压。也可以先固定几个点，再操控其余区域。塞纸时先点要移动的部分，再选择目标纸层下方的位置。
 3. 选择「复制并展开」。左侧保留立体状态，右侧显示该副本，并可切换查看旧副本或恢复其立体状态。
 4. 在右侧描山折、谷折或待定线。可隐藏原始痕迹，使用等分网格或 22.5° 吸附。导出含纸边的 CP、FOLD 或 SVG。导出采用人工描线与导入的原有折线。
@@ -15,7 +15,8 @@
 ## 导入和模拟范围
 
 - .cp 与 .fold 用于单张未裁切的方纸。需要二维纸样，支持 4–450 条输入线。可以读取含对应二维展开图和三维折态的 FOLD 帧。其余文件交给 Flat-Folder 求平折几何与层序。
-- 自由揉纸使用三角网格、限制点间距离、保留弯曲记忆和局部接触约束。痕迹分辨率受网格密度影响。紧密多层、快速移动和小缝塞纸仍可能发生穿插。柔软度是模拟参数，尚未按真实纸材标定。
+- 自由揉纸使用三角网格、局部接触和形变记忆。高塑性允许纸面像黏土一样延展，展开时仍使用最初的正方形纸张坐标。渲染会清理被另一面完全包围的极小反色斑，连续翻色和露出纸边的翻面仍直接显示。
+- 痕迹分辨率受网格密度影响。紧密多层、快速移动和小缝塞纸仍可能发生穿插。材料参数未按真实纸材标定。
 - 候选痕迹从纸面残余转角生成，可能包含揉软产生的细痕。描线可交给 DEFOX、Oriedita 等工具继续整理。折痕图的全局可折性需要另行验证。
 
 ## 本地运行
@@ -29,3 +30,4 @@
 - [Earcut 3.0.2](https://github.com/mapbox/earcut/tree/v3.0.2)，Mapbox，ISC。用于对导入的纸面多边形做三角剖分。许可见 `vendor/earcut/LICENSE`。
 - [FOLD 规范](https://github.com/edemaine/fold)，用于交换展开图及已有折态。
 - [Folding and Crumpling Adaptive Sheets](https://graphics.berkeley.edu/papers/Narain-FCA-2013-07/Narain-FCA-2013-07.pdf) 与 [Non-smooth Developable Geometry for Interactive Paper Crumpling](https://imagecomputing.net/old_storage/old_website2/publications/2015_tog_paper/index.html) 对永久折痕、纸面距离及纸张接触的处理。
+- [SculptGL](https://stephaneginier.com/) 的网页雕塑工作流，以及 [Blender Grab](https://docs.blender.org/manual/en/4.3/sculpt_paint/sculpting/brushes/grab.html)、[Snake Hook](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/brushes/snake_hook.html) 的局部抓拉与渐弱变形。
