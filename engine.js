@@ -85,12 +85,16 @@ export class Sheet {
       const edge=this.edges[i];
       if(edge) Object.assign(edge,{shapeLength:edgeLength,shapeBend:bendLength ?? undefined});
     }
+    for(const i of data.ridges || []) {
+      if(this.edges[i]?.d!==undefined) this.edges[i].ridge=true;
+    }
   }
 
   data() {
     return structuredClone({uv: this.uv, pos: this.pos, tris: this.tris, pins: [...this.pins],
       memory: this.edges.flatMap((e, i) => e.angle === undefined ? [] : [[i,e.angle,e.plastic]]),
-      shape: this.edges.flatMap((e,i) => e.shapeLength===undefined?[]:[[i,e.shapeLength,e.shapeBend ?? null]])});
+      shape: this.edges.flatMap((e,i) => e.shapeLength===undefined?[]:[[i,e.shapeLength,e.shapeBend ?? null]]),
+      ridges: this.edges.flatMap((e,i)=>e.ridge?[i]:[])});
   }
 
   angle(edge, normals) {
@@ -124,7 +128,7 @@ export class Sheet {
 
   setShape(amount, previous) {
     if(!amount) return;
-    const changed=this.pos.map((p,i)=>length(sub(p,previous[i]))>.0003);
+    const changed=previous?this.pos.map((p,i)=>length(sub(p,previous[i]))>.0003):this.pos.map(()=>true);
     for(const e of this.edges) {
       if(!changed[e.a]&&!changed[e.b]&&!changed[e.c]&&!changed[e.d]) continue;
       const rest=e.shapeLength ?? e.rest;

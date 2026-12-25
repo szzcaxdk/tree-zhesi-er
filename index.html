@@ -33,7 +33,7 @@
         <h2>纸张</h2>
         <label class="select-label" for="start">起始纸样</label>
         <div class="start-row">
-          <select id="start"><option value="sample">翻色示例</option><option value="blank">空白方纸</option><option value="base">对折基本形</option><option value="soft">揉软方纸</option></select>
+          <select id="start"><option value="sample">翻色示例</option><option value="ridge">锐棱示例</option><option value="blank">空白方纸</option><option value="base">对折基本形</option><option value="soft">揉软方纸</option></select>
           <button id="new-sheet" class="button neutral small" title="用所选纸样新建">新建</button>
         </div>
         <div class="swatches">
@@ -52,6 +52,7 @@
         <h2>揉纸工具</h2>
         <div class="toolset" id="tools" aria-label="选择揉纸手法">
           <button data-mode="grab" aria-pressed="true"><i>✥</i> 抓拉 <kbd>1</kbd></button>
+          <button data-mode="sharp" aria-pressed="false" title="拉尖 · 快捷键 9"><i>△</i> 拉尖 <kbd>9</kbd></button>
           <button data-mode="pin" aria-pressed="false"><i>⊙</i> 固定 <kbd>2</kbd></button>
           <button data-mode="pinch" aria-pressed="false"><i>⇥</i> 夹捏 <kbd>3</kbd></button>
           <button data-mode="press" aria-pressed="false"><i>↓</i> 压折 <kbd>4</kbd></button>
@@ -59,7 +60,6 @@
           <button data-mode="tuck" aria-pressed="false"><i>↳</i> 塞纸 <kbd>6</kbd></button>
           <button data-mode="twist" aria-pressed="false"><i>⤸</i> 扭转 <kbd>7</kbd></button>
           <button data-mode="orbit" aria-pressed="false"><i>⟳</i> 旋转视角 <kbd>8</kbd></button>
-          <button data-mode="sharp" aria-pressed="false" title="拉尖 · 快捷键 9"><i>△</i> 拉尖 <kbd>9</kbd></button>
         </div>
         <div id="tip-options" hidden>
           <label class="range-label" for="tip-width">尖形宽度 <output id="tip-width-value">7%</output></label>
@@ -71,7 +71,10 @@
     <section class="panel model-panel" aria-labelledby="model-title">
       <header class="panel-head">
         <div><p class="panel-kicker"><span></span>3D 工作区</p><h2 id="model-title">立体试作</h2></div>
-        <button class="button neutral small" id="reset-camera">复位视角</button>
+        <div class="version-actions">
+          <button class="button neutral small" id="crease-tool" data-mode="crease" aria-pressed="false" title="锐折 · 快捷键 0">∠ 锐折</button>
+          <button class="button neutral small" id="reset-camera">复位视角</button>
+        </div>
       </header>
       <div class="viewport model-viewport">
         <canvas id="model" tabindex="0" aria-label="三维揉纸画布"></canvas>
@@ -80,6 +83,17 @@
         <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button></div>
       </div>
       <div class="hint" id="tool-hint">捏住纸边或纸角向外拖可拉尖。Shift 抬高或下压，右键旋转。</div>
+      <div id="crease-options" hidden>
+        <div>
+          <label class="range-label" for="crease-angle">折角 <output id="crease-value">105°</output></label>
+          <input id="crease-angle" type="range" min="-175" max="175" value="105" step="1" aria-label="锐折角度">
+        </div>
+        <div class="crease-actions">
+          <button id="crease-side" class="button neutral small" disabled>换边</button>
+          <button id="crease-cancel" class="button neutral small" disabled>取消</button>
+          <button id="crease-apply" class="button primary small" disabled>定折</button>
+        </div>
+      </div>
       <div class="panel-foot">
         <button id="snapshot" class="button primary">复制并展开 <span aria-hidden="true">↗</span></button>
         <label class="layer">拾取层 <select id="layer"><option value="0">最上层</option><option value="1">第二层</option><option value="2">第三层</option><option value="3">第四层</option></select></label>
