@@ -29,6 +29,7 @@ function state() { return {format:'tree-zhesi-er',version:1,name,sheet:sheet.dat
 
 function validate(data) {
   const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
+  const validColors = value => ['front','back'].every(side=>/^#[a-f0-9]{6}$/i.test(value?.[side] || ''));
   const mesh = s => s?.uv?.length > 2 && s.uv.length < 5000 && s.pos?.length === s.uv.length &&
     s.uv.every(p=>point(p,2)) && s.pos.every(p=>point(p,3)) && s.tris?.length > 0 &&
     s.tris.every(t=>Array.isArray(t)&&t.length===3&&t.every(i=>Number.isInteger(i)&&i>=0&&i<s.uv.length)) &&
@@ -36,8 +37,9 @@ function validate(data) {
     (s.memory||[]).every(([i,a,b])=>Number.isInteger(i)&&i>=0&&Number.isFinite(a)&&Number.isFinite(b));
   if (data?.format !== 'tree-zhesi-er' || data.version!==1 || !mesh(data.sheet) ||
     !Array.isArray(data.models) || data.models.length>30 || typeof data.name!=='string' ||
-    !['front','back'].every(side=>/^#[a-f0-9]{6}$/i.test(data.colors?.[side] || '')) ||
+    !validColors(data.colors) ||
     !Number.isFinite(data.softness) || !data.models.every(v=>typeof v.id==='string'&&typeof v.name==='string'&&mesh(v.sheet)&&
+      (!v.colors||validColors(v.colors))&&(v.softness===undefined||Number.isFinite(v.softness))&&
       v.lines?.every(l=>['M','V','U','F'].includes(l.type)&&point(l.a,2)&&point(l.b,2))&&
       v.candidates?.every(l=>point(l.a,2)&&point(l.b,2)&&Number.isFinite(l.angle)))) {
     throw new Error('无法读取此工程。请选择本工具生成的 .zhesi 文件。');
@@ -82,7 +84,7 @@ function snapshot(lines=[]) {
   const index=models.length+1;
   if (models.length>=30) { status.textContent='工程最多保存 30 个副本。请先下载工程。'; return; }
   const item={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),name:'副本 '+index,
-    sheet:sheet.data(),candidates:sheet.candidates(),lines:structuredClone(lines)};
+    sheet:sheet.data(),colors:{...colors},softness,candidates:sheet.candidates(),lines:structuredClone(lines)};
   models.push(item);
   version=item.id;
   return item;
@@ -424,6 +426,8 @@ $('restore-model').onclick=()=>{
   const before=state();
   sheet=new Sheet(structuredClone(item.sheet));
   name=item.name;
+  if(item.colors) colors={...item.colors};
+  if(item.softness!==undefined) softness=clamp(item.softness,.05,.98);
   firstPick=undefined;
   change(before,'已恢复这个副本的立体试作。');
 };
