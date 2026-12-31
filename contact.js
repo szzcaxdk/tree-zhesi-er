@@ -1,10 +1,9 @@
-import {add,sub,scale,mix,dot,cross,unit,length} from './engine.js';
-import {layerPriority,layersAt,weights} from './paper.js';
+import {add,sub,scale,dot,cross,unit,length} from './engine.js';
+import {layerPriority,layersAt} from './paper.js';
+import {projectedFace,overlaps} from './overlap.js';
 
 const epsilon=1e-8;
 const clearance=.009; // same nominal point/face separation as Sheet.contact
-const area=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
-const depth=(face,w)=>w.reduce((s,x,i)=>s+face.points[i][2]*x,0);
 
 function projectSheet(sheet,view) {
   const forward=view.forward;
@@ -12,45 +11,9 @@ function projectSheet(sheet,view) {
   const up=view.up||cross(forward,right);
   const project=p=>[dot(p,right),dot(p,up),dot(p,forward)];
   const vertices=sheet.pos.map(project);
-  const face=(triangle,i,coords=vertices)=>{
-    const points=triangle.map(v=>coords[v]);
-    const x=points.map(p=>p[0]),y=points.map(p=>p[1]);
-    return {triangle,i,points,priority:layerPriority(sheet,i,forward),
-      left:Math.min(...x),right:Math.max(...x),bottom:Math.min(...y),top:Math.max(...y)};
-  };
+  const face=(t,i,coords=vertices)=>projectedFace(t,i,coords,layerPriority(sheet,i,forward));
   const faces=sheet.tris.map((t,i)=>face(t,i));
   return {vertices,faces,face,project,forward};
-}
-
-// Clip two projected triangles. Depth and displacement are affine within
-// each triangle. Comparing at all overlap vertices also catches a narrow
-// strip that would be missed by checking either mesh's vertices alone.
-function overlaps(a,b) {
-  if(a.left>=b.right-epsilon||b.left>=a.right-epsilon||
-     a.bottom>=b.top-epsilon||b.bottom>=a.top-epsilon) return;
-  const orientation=Math.sign(area(...b.points));
-  if(!orientation) return;
-  let polygon=a.points;
-  for(let i=0;i<3;i++) {
-    const p=b.points[i],q=b.points[(i+1)%3];
-    const side=v=>area(p,q,v)*orientation;
-    const next=[];
-    for(let j=0;j<polygon.length;j++) {
-      const u=polygon[j],v=polygon[(j+1)%polygon.length];
-      const from=side(u),to=side(v);
-      if(from>=0) next.push(u);
-      if(from*to<0) next.push(mix(u,v,from/(from-to)));
-    }
-    if(next.length<3) return;
-    polygon=next;
-  }
-  if(!polygon.some((p,j)=>j>1&&Math.abs(area(polygon[0],polygon[j-1],p))>1e-13)) return;
-  const pairs=[];
-  for(const p of polygon) {
-    const wa=weights(p,a.points),wb=weights(p,b.points);
-    if(wa&&wb) pairs.push({wa,wb,gap:depth(b,wb)-depth(a,wa)});
-  }
-  if(pairs.length) return pairs;
 }
 
 function lift(sheet,group,{faces,forward}) {

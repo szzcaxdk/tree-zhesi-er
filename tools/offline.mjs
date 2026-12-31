@@ -6,7 +6,7 @@ import {posix} from 'node:path';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const files={};
 const imports=/(\bfrom\s*['"])(\.[^'"]+\.js)(['"])/g;
-const worker=/new URL\('(\.\/interop-worker\.js)',import\.meta\.url\)/g;
+const worker=/new URL\('(\.\/interop-worker\.js)(?:\?v=\d+)?',import\.meta\.url\)/g;
 function include(name) {
   if(Object.hasOwn(files,name))return;
   const source=read(name);

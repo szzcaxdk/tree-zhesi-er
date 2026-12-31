@@ -6,20 +6,72 @@ import {CON} from './vendor/flat-folder/constraints.js';
 import {SOLVER} from './vendor/flat-folder/solver.js';
 import {NOTE} from './vendor/flat-folder/note.js';
 
-function layerRanks(faces, cells) {
-  // CD lists top first. Ranks are only for breaking exact depth ties.
-  const above=faces.map(()=>new Set()), count=faces.map(()=>0), ranks=faces.map(()=>0);
-  for(const cell of cells) for(let i=1;i<cell.length;i++) {
-    const a=cell[i-1], b=cell[i];
-    if(!above[b].has(a)) { above[b].add(a); count[a]++; }
+function layerRanks(faces, edges) {
+  // Flat-Folder encodes each overlapping pair once, lower face first.
+  const above=faces.map(()=>[]), count=faces.map(()=>0), ranks=faces.map(()=>0);
+  for(const edge of edges) {
+    const [b,a]=M.decode(edge);
+    above[b].push(a);
+    count[a]++;
   }
   const queue=ranks.flatMap((_,i)=>count[i]?[]:[i]);
   for(const b of queue) for(const a of above[b]) {
     ranks[a]=Math.max(ranks[a],ranks[b]+1);
     if(--count[a]===0) queue.push(a);
   }
-  if(queue.length!==faces.length) throw new Error('此解的层序在不同区域形成循环，工作台暂时无法整面叠放。');
-  return ranks;
+  if(queue.length===faces.length) return {ranks};
+
+  // Each remaining face has a remaining predecessor. Follow one per face
+  // until the first repetition and discard any path leading into the cycle.
+  const below=[];
+  for(const [b,row] of above.entries()) if(count[b]) for(const a of row) below[a]=b;
+  let a=count.findIndex(n=>n>0);
+  const seen=new Map(), path=[];
+  while(!seen.has(a)) {
+    seen.set(a,path.length);
+    path.push([below[a],a]);
+    a=below[a];
+  }
+  return {cycle:path.slice(seen.get(a))};
+}
+
+function solveRanks(faces,initial,BI,BF,BT,FC,CF,CC) {
+  // A locally consistent solution may have a cycle across separate overlap
+  // regions. Any global order must reverse at least one pair in that cycle.
+  // Partition by the first reversed free pair, keeping prior pairs fixed.
+  const limit=64, branches=[[]];
+  let truncated=false;
+  for(const branch of branches) {
+    // Both initial_assignment and solve mutate assignments in place.
+    const seed=initial.slice(), counts={all:0,reduced:0};
+    for(const [i,order] of branch) seed[i]=order;
+    const BA=SOLVER.initial_assignment(seed,BF,BT,BI,FC,CF,CC,counts);
+    // On conflict the solver returns [constraintType, faces, edges].
+    if(Array.isArray(BA[1])) {
+      if(!branch.length) throw new Error('山谷分配冲突，当前展开图无法平折。');
+      continue;
+    }
+    const GB=SOLVER.get_components(BI,BF,BT,BA,FC,CF,CC,counts);
+    const GA=SOLVER.solve(BI,BF,BT,BA.slice(),GB,FC,CF,CC,1);
+    if(!Array.isArray(GA)) {
+      if(!branch.length) throw new Error('未找到满足约束的平折层序。');
+      continue;
+    }
+    const edges=X.BF_GB_GA_GI_2_edges(BF,GB,GA,GA.map(()=>0));
+    const {ranks,cycle}=layerRanks(faces,edges);
+    if(ranks) return ranks;
+    const prefix=branch.slice();
+    for(const [lower,upper] of cycle) {
+      const i=BI.get(M.encode_order_pair([lower,upper]));
+      if(BA[i]) continue; // includes all user orders and their implications
+      if(branches.length>=limit) { truncated=true; break; }
+      const order=lower<upper?1:2;
+      branches.push([...prefix,[i,3-order]]);
+      prefix.push([i,order]);
+    }
+  }
+  if(truncated) throw new Error('已达层序搜索上限，尚未找到整面无循环的层序。请补充山谷方向后重试。');
+  throw new Error('层序在不同区域形成循环，工作台暂时无法整面叠放。');
 }
 
 export function solveFlat({vertices:V, edges:EV, types:EA, faces, folded, orders=[]}) {
@@ -70,24 +122,14 @@ export function solveFlat({vertices:V, edges:EV, types:EA, faces, folded, orders
     if(initial[i] && initial[i]!==order) throw new Error('FOLD 指定层序与山谷分配冲突。');
     initial[i]=order;
   }
-  const counts={all:0,reduced:0};
-  const BA=SOLVER.initial_assignment(initial,BF,BT,BI,FC,CF,CC,counts);
-  // On conflict the solver returns [constraintType, faces, edges] instead
-  // of an array of numeric assignments.
-  if(Array.isArray(BA[1])) throw new Error('山谷分配冲突，当前展开图无法平折。');
-  const GB=SOLVER.get_components(BI,BF,BT,BA,FC,CF,CC,counts);
-  const GA=SOLVER.solve(BI,BF,BT,BA,GB,FC,CF,CC,1);
-  if(!Array.isArray(GA)) throw new Error('未找到满足约束的平折层序。');
-  const edges=X.BF_GB_GA_GI_2_edges(BF,GB,GA,GA.map(()=>0));
-  const cells=X.CF_edges_2_CD(CF,edges);
-  const ranks=layerRanks(FV,cells);
+  const ranks=solveRanks(FV,initial,BI,BF,BT,FC,CF,CC);
   for(const [i,[f,g]] of EF.entries()) {
     if(g===undefined || EA[i]==='F') continue;
     const type=(ranks[f]>ranks[g])!==flipped[f]?'M':'V';
     if(ranks[f]===ranks[g] || (EA[i]!=='U' && EA[i]!==type))
       throw new Error('折面层序与标记的山谷方向不符。');
   }
-  return {V,Vf,FV,ranks,peakLayers:cells.reduce((n,c)=>Math.max(n,c.length),0)};
+  return {V,Vf,FV,ranks,peakLayers:CF.reduce((n,c)=>Math.max(n,c.length),0)};
 }
 
 if(typeof WorkerGlobalScope!=='undefined') self.onmessage=({data})=>{

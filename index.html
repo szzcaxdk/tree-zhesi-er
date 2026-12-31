@@ -111,6 +111,8 @@
       </div>
       <div class="hint" id="tool-hint"></div>
       <div class="row" id="cover-options" hidden>
+        <button id="stack-check" class="button neutral small" title="按原有层序检查实际重叠区域，不受预览配色影响" hidden>检查穿层</button>
+        <button id="stack-repair" class="button primary small" hidden>修复穿层</button>
         <button class="button neutral small" id="cover-set">优先显示这层</button>
         <button class="button neutral small" id="cover-clear">清除优先层</button>
       </div>
@@ -221,6 +223,7 @@
   <p><b>试折</b>　新建空白方纸，把右上角拖到右下角。选「只翻选中纸瓣」，再把重合的右下角向上拖到折边。按住 Shift 可临时关闭吸附。</p>
   <p><b>精确定位</b>　用「常用折线」直接定位，或用「锐折」点两处定轴。换边改变哪边动，反向改变往上折还是往下折。折平到 ±180° 可以继续叠折。</p>
   <p><b>查纸层</b>　点击纸面，用 ↑ ↓ 逐层查原纸。也可以点展开图，反查纸面上的落点。再点一次工具退出。</p>
+  <p><b>检查穿层</b>　平折后抓拉或按压时，贴合的纸层可以一起移动。点「查纸层」里的「检查穿层」可按已有层序检查重叠区域。旧工程若有上下颠倒，可点「修复穿层」调整高度，Ctrl+Z 撤销。没有平折层序或折面已转到不同方向时，此检查不可用。</p>
   <p><b>防穿色</b>　揉纸时优先保持连续纸面的遮挡顺序。旧造型若有碎片翻面，可点「修复折返」调整局部网格，Ctrl+Z 撤销。若两个面相穿，点「查纸层」，在正常的色块上点一下，再选「优先显示这层」。优先层仅调整这一侧的遮挡预览，转到背面时自动停用。</p>
   <p><b>调整折痕</b>　右图拖动描线，点线改线型。移点可联动相邻折线，分段后可只改一截。编辑当前纸样时自动保留副本。试平折会替换左侧试作，可撤销。</p>
   <p><b>塑形</b>　拉尖和揉捏可以拉伸网格。塑性 100% 松手保形。边长偏差越大，越需要重新配纸。灰色痕迹仅供描线。</p>
@@ -228,8 +231,8 @@
   <p>工程库保存在当前浏览器，重要作品请下载备份。<a href="https://note.com/dangerous_fold/n/n580a1e74ca14" target="_blank" rel="noreferrer">2WD Origami Design ↗</a></p>
 </dialog>
 <script type="importmap">
-{"imports":{"./engine.js":"./engine.js?v=2","./paper.js":"./paper.js?v=2","./raster.js":"./raster.js?v=2"}}
+{"imports":{"./engine.js":"./engine.js?v=3","./paper.js":"./paper.js?v=3","./contact.js":"./contact.js?v=3","./interop.js":"./interop.js?v=3","./raster.js":"./raster.js?v=2"}}
 </script>
-<script type="module" src="./app.js?v=2"></script>
+<script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

@@ -6,10 +6,11 @@ import {repairFoldovers, limitFoldovers} from './anti-foldover.js';
 import {prepareCrease, prepareStackFold, isStackFlat, ridgeLines} from './crease.js';
 import {prepareTip} from './sharp.js';
 import {prepareContact} from './contact.js';
+import {orderedStack,resolveStack,inspectStack} from './stack-contact.js';
 import {createProjectLibrary} from './projects.js';
 import {moveNode,nearestNode,addLine,mirrorLines,flipLine,splitLine} from './trace-editor.js';
 import {snapPoint, inspectPattern} from './cp-tools.js';
-import {layerPriority, layersAt, locateMaterial, patchEdges, distortion,
+import {layerPriority, layersAt, locateMaterial, patchEdges, distortion, interpolate,
   unprojectFlat, bisector, foldReferences, snapFold} from './paper.js';
 
 const $ = id => document.getElementById(id);
@@ -465,6 +466,8 @@ function updateCreaseControls() {
   $('cover-set').hidden=mode!=='inspect';
   $('cover-set').disabled=!inspection;
   $('cover-clear').hidden=!sheet.cover;
+  $('stack-check').hidden=mode!=='inspect'||!orderedStack(sheet);
+  $('stack-repair').hidden=true;
   const ready=Boolean(creaseDraft?.prepared);
   $('crease-apply').disabled=!ready||!creaseDraft?.preview||Math.abs(Number($('crease-angle').value))<1;
   $('crease-side').disabled=!ready;
@@ -665,7 +668,8 @@ function startGesture(event) {
   let contact;
   try {contact=prepareContact(sheet,{mode,center,i,group,view});}
   catch(error){status.textContent=error.message;return;}
-  gesture={mode,position,before,center,i,target,tip,wedge,group,anchors,contact,targets:new Map(),original:sheet.pos.map(p=>p.slice()),moved:false};
+  gesture={mode,position,before,center,i,target,tip,wedge,group,anchors,contact,targets:new Map(),
+    ordered:orderedStack(sheet),original:sheet.pos.map(p=>p.slice()),moved:false};
   model.setPointerCapture(event.pointerId);
 }
 
@@ -722,10 +726,14 @@ function dragGesture(event, force=false) {
     if(isPull(g.mode)) follow=g.wedge||index===g.center?1:.83;
     if (!handles.has(index)) handles.set(index,mix(sheet.pos[index],goal,follow));
   }
+  g.stackResult=undefined;
   if(g.wedge&&plasticity===1) {
-    // Only the two supported panels move. Relaxing the entire mesh here
-    // would wrinkle even distant paper and dislodge unrelated layers.
+    // Drive only the two tip panels. Recompute passive layers from the
+    // drag origin so reversing direction leaves no preview dents.
+    const previous=sheet.pos;
+    if(g.ordered) sheet.pos=g.original.slice();
     for(const [i,target] of handles) sheet.pos[i]=target;
+    if(g.ordered) g.stackResult=resolveStack(sheet,previous,handles,g.anchors);
     renderModel();return;
   }
   // Subdivide large pointer jumps so contact can react between positions.
@@ -735,16 +743,24 @@ function dragGesture(event, force=false) {
     const staged=new Map(g.anchors);
     for(const [i,target] of handles) staged.set(i,mix(g.targets.get(i)||g.original[i],target,step/steps));
     const iterations=step===steps?(g.tip?12:8):4;
-    sheet.relax(staged,iterations,softness,true,stretch,plasticity);
+    const result=sheet.relax(staged,iterations,softness,true,stretch,plasticity,g.anchors);
+    if(result) g.stackResult=result;
+    if(result==='blocked') break;
   }
   if(!g.wedge&&['grab','press','pinch','lift'].includes(g.mode)) {
+    const beforeRepair=g.ordered&&sheet.pos.slice();
     const repaired=repairFoldovers(sheet,{reference:g.original,locked:[g.center,...g.anchors.keys()]});
     if(g.mode==='grab'&&!g.tip) {
       g.limited=repaired.remaining>0&&limitFoldovers(sheet,g.original,g.lastSafe);
-      g.lastSafe=sheet.pos.map(p=>p.slice());
     }
+    // Changing XY changes the overlap polygons, even if all heights
+    // survive the local foldover correction unchanged.
+    if(g.ordered&&(repaired.moved||g.limited)) {
+      g.stackResult=resolveStack(sheet,beforeRepair,handles,g.anchors)||g.stackResult;
+    }
+    if(g.mode==='grab'&&!g.tip) g.lastSafe=sheet.pos.map(p=>p.slice());
   }
-  g.targets=handles;
+  g.targets=g.ordered?new Map([...handles.keys()].map(i=>[i,sheet.pos[i].slice()])):handles;
   renderModel();
 }
 
@@ -775,9 +791,14 @@ function finishGesture(event) {
     sheet.setShape(plasticity,g.original);
     const rebound=Math.round(14*(1-plasticity));
     if(rebound&&!g.contact) {
-      sheet.relax(g.anchors,rebound,softness,true,stretch);
-      if(!g.wedge&&g.mode!=='tuck'&&g.mode!=='twist') repairFoldovers(sheet,{reference:g.original});
-      if(g.lastSafe) limitFoldovers(sheet,g.original,g.lastSafe);
+      const result=sheet.relax(g.anchors,rebound,softness,true,stretch,0,g.anchors);
+      if(result) g.stackResult=result;
+      const beforeRepair=g.ordered&&sheet.pos.slice();
+      const repaired=!g.wedge&&g.mode!=='tuck'&&g.mode!=='twist'&&repairFoldovers(sheet,{reference:g.original});
+      const limited=g.lastSafe&&limitFoldovers(sheet,g.original,g.lastSafe);
+      if(g.ordered&&(repaired?.moved||limited)) {
+        g.stackResult=resolveStack(sheet,beforeRepair,g.anchors,g.anchors)||g.stackResult;
+      }
     }
     sheet.remember(.29-softness*.12);
     if(g.wedge) for(const e of sheet.edges) {
@@ -786,7 +807,9 @@ function finishGesture(event) {
     if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
     useCurrent();
     fitIfClipped();
-    change(g.before,g.contact?.message||(g.limited?'已停在纸面即将翻穿的位置。要翻面，请用对点折或锐折。':
+    change(g.before,g.contact?.message||(g.stackResult==='blocked'?'纸层互相挡住，已停在上一个位置。请先挑开或解除固定。':
+      g.limited?'已停在纸面即将翻穿的位置。要翻面，请用对点折或锐折。':
+      g.stackResult==='contact'?'已保持纸层顺序。可用「查纸层」查看重叠位置。':
       g.mode==='sharp'?'两片尖面已定形。拉尖会拉伸纸面，展开痕迹只供描线参考。':'已定形。可以继续揉纸，或复制并展开查看痕迹。'));
   }
   gesture=undefined;
@@ -1088,6 +1111,34 @@ $('stabilize').onchange=()=>{
   status.textContent=$('stabilize').checked?'按连续纸面保持遮挡，真实翻边仍可见。':'正在对照原始网格深度。相穿的纸面可能出现反色碎片。';
   inspection=undefined;$('depth-picker').hidden=true;updateCreaseControls();render();
 };
+$('stack-check').onclick=()=>{
+  if(gesture||loading||mode!=='inspect') return;
+  const report=inspectStack(sheet);
+  if(!report) return;
+  $('stack-repair').hidden=!report.crossed;
+  if(!report.crossed) {
+    status.textContent=report.pairs?'按已有层序检查了 '+report.pairs+' 对重叠三角面，未发现上下颠倒。':'当前没有不同层级的纸面重叠。';
+    return;
+  }
+  const {triangle,weights}=report.worst;
+  const pos=interpolate(sheet.pos,triangle,weights),uv=interpolate(sheet.uv,triangle,weights);
+  paintModel();
+  showSource(view.project(pos),0,uv);
+  status.textContent=report.crossed+' 对重叠三角面上下颠倒，最大穿入深度约为纸宽的 '+
+    (-report.minimum*100).toPrecision(3)+'%。修复会调整纸层高度，可撤销。';
+};
+$('stack-repair').onclick=()=>{
+  if(gesture||loading||mode!=='inspect'||!orderedStack(sheet)) return;
+  const before=state();
+  if(resolveStack(sheet,before.sheet.pos)!=='contact'||inspectStack(sheet).crossed) {
+    sheet.pos=before.sheet.pos;
+    status.textContent='无法在当前固定点和折边限制下修复，已保留原造型。';
+    return;
+  }
+  sheet.setShape(1,before.sheet.pos);
+  clearTransient();useCurrent();
+  change(before,'已按保存的层序调整纸层高度，复查未发现上下颠倒。可按 Ctrl+Z 撤销。');
+};
 $('cover-set').onclick=()=>{
   if(!inspection||gesture||loading)return;
   const before=state();
@@ -1111,6 +1162,10 @@ $('repair').onclick=()=>{
   if(!moved) {
     status.textContent=detected?'受纸边或固定点限制。可以在「查纸层」指定优先显示的纸面。':
       '没有发现可修复的局部折返。若仍有穿插，可在「查纸层」指定优先显示的纸面。';
+    return;
+  }
+  if(resolveStack(sheet,before.sheet.pos)==='blocked') {
+    status.textContent='修复会让相邻纸层穿插，已保留原造型。请先挑开纸层。';
     return;
   }
   sheet.setShape(1,before.sheet.pos);
@@ -1137,7 +1192,11 @@ $('soften').onclick=()=>{
   if(loading||gesture)return;
   creaseDraft=undefined;
   clearTransient();$('position-info').textContent='';
-  const before=state();sheet.soften(softness*1.85);
+  const before=state();
+  if(sheet.soften(softness*1.85)==='blocked') {
+    status.textContent='纸层贴得太紧，已保留原造型。请先挑开纸层。';
+    return;
+  }
   sheet.setShape(plasticity,before.sheet.pos);useCurrent();
   change(before,'已揉软纸张。可在展开副本中关闭或查看这些细痕。');
 };

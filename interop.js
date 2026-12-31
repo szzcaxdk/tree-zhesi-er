@@ -99,7 +99,7 @@ function squareMap(lines) {
 }
 
 async function solve(input) {
-  const worker=new Worker(new URL('./interop-worker.js',import.meta.url),{type:'module'});
+  const worker=new Worker(new URL('./interop-worker.js?v=3',import.meta.url),{type:'module'});
   let timeout;
   try {
     return await new Promise((resolve,reject)=>{

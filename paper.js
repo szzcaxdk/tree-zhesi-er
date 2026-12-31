@@ -1,5 +1,7 @@
 import {dot, length, sub, mix, clamp} from './engine.js';
 import {comparePatches} from './coating.js';
+import {weights} from './overlap.js';
+export {weights};
 
 // Equal-depth ties in the renderer and in picking must agree, including
 // when looking through the reverse of a folded stack.
@@ -7,15 +9,6 @@ export function layerPriority(sheet, face, forward) {
   const rank=sheet.ranks?.[face] || 0;
   const cosine=sheet.rankAxes ? dot(sheet.rankAxes[face],forward) : forward[2];
   return cosine<0 ? -rank : rank;
-}
-
-export function weights([x,y],[a,b,c]) {
-  const den=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
-  if (Math.abs(den)<1e-13) return;
-  const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/den;
-  const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/den;
-  const w=1-u-v;
-  if (Math.min(u,v,w)>=-1e-7) return [u,v,w];
 }
 
 export function interpolate(coords, tri, w) {

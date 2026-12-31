@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {foldPattern,importPattern,exportPattern} from '../interop.js';
+import {foldPattern,importPattern,exportPattern,pattern} from '../interop.js';
 import {solveFlat} from '../interop-worker.js';
-import {length,sub,Sheet} from '../engine.js';
+import {length,sub,Sheet,makeSheet} from '../engine.js';
 import {prepareStackFold,ridgeLines} from '../crease.js';
 
 // Run the worker's geometry directly in Node. Keep the browser message boundary.
@@ -55,6 +55,51 @@ test('a saved imported half fold can be folded across all layers and re-solved',
   checkFlat(sheet);
   assert.equal(peakLayers,4);
   assert.deepEqual(ridgeLines(sheet).map(l=>l.type).sort(),['M','V','V']);
+});
+
+// Four actual preset folds. Their first solution can be locally consistent
+// in every overlap cell but impossible to order across the whole model.
+function foldPresets(keys) {
+  let sheet=makeSheet();
+  for(const key of keys) {
+    const x=sheet.pos.map(p=>p[0]), y=sheet.pos.map(p=>p[1]);
+    const l=Math.min(...x), r=Math.max(...x), b=Math.min(...y), t=Math.max(...y);
+    const mid=l+(r-l)/2, angle=key==='22'?Math.PI/8:3*Math.PI/8;
+    const [a,end]=key==='x2'?[[mid,b],[mid,t]]:
+      key==='fall'?[[l,t],[r,b]]:key==='rise'?[[l,b],[r,t]]:
+      [[l,b],[l+Math.cos(angle),b+Math.sin(angle)]];
+    sheet=prepareStackFold(sheet,a,end).fold(180,key==='22'?-1:1,true);
+  }
+  return ridgeLines(sheet);
+}
+
+test('a cyclic first solution triggers a search for a consistent stack with the same creases',async()=>{
+  const signature=lines=>lines.map(({a,b,type})=>type+[a,b]
+    .map(p=>p.map(v=>Math.round(v*1e7)).join(',')).sort().join(':')).sort();
+  for(const [keys,peak] of [
+    [['x2','fall','x2','x2'],10],
+    [['fall','22','fall','rise'],10],
+    [['fall','67','fall','x2'],8],
+    [['fall','67','fall','rise'],10]
+  ]) {
+    const lines=foldPresets(keys);
+    for(const result of [await foldPattern(lines),await roundtrip(lines),await roundtrip(lines,'fold')]) {
+      checkFlat(result.sheet);
+      assert.equal(result.peakLayers,peak);
+      assert.deepEqual(signature(ridgeLines(result.sheet)),signature(lines));
+    }
+  }
+});
+
+test('a cycle forced by faceOrders cannot be removed by discarding a specified order',()=>{
+  const input=pattern(foldPresets(['x2','fall','x2','x2']),true);
+  // 4 below 10, 10 below 6 (flipped normal), 6 below 4 in separate cells.
+  const orders=[[4,10,-1],[10,6,1],[6,4,-1]];
+  for(const order of orders) {
+    const {ranks}=solveFlat({...input,orders:[order]});
+    assert.ok(ranks[order[0]]<ranks[order[1]]);
+  }
+  assert.throws(()=>solveFlat({...input,orders}),/层序.*循环/);
 });
 
 test('trying a drawn CP preserves input coordinates and keeps a split crease connected',async()=>{

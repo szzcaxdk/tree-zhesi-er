@@ -1,3 +1,5 @@
+import {orderedStack,resolveStack} from './stack-contact.js';
+
 export const add = (a, b) => a.map((value, axis) => value + b[axis]);
 export const sub = (a, b) => a.map((value, axis) => value - b[axis]);
 export const scale = (a, factor) => a.map(value => value * factor);
@@ -149,8 +151,9 @@ export class Sheet {
     }
   }
 
-  relax(handles, iterations, softness, collisions = true, stretch = 0, sculpt = 0) {
-    const pinned = new Map([...this.pins, ...handles]);
+  relax(handles, iterations, softness, collisions = true, stretch = 0, sculpt = 0, anchors) {
+    const pinned = new Map([...handles, ...this.pins]);
+    const ordered=collisions&&orderedStack(this);
     const p = this.pos;
     const previous = collisions ? p.map(point=>point.slice()) : undefined;
     const distance = (a, b, target, strength, slack = 0) => {
@@ -176,8 +179,9 @@ export class Sheet {
           distance(e.c,e.d,e.shapeBend ?? e.plastic ?? e.bend,stiffness*bending);
         }
       }
-      if (collisions && iteration % 3 === 1) this.contact(pinned,previous);
+      if (collisions && !ordered && iteration % 3 === 1) this.contact(pinned,previous);
     }
+    if(ordered) return resolveStack(this,previous,pinned,anchors);
   }
 
   contact(pinned,previous) {
@@ -232,6 +236,7 @@ export class Sheet {
   }
 
   soften(amount, seed = Math.random()*1e6) {
+    const original=this.pos;
     const centers = Array.from({length:6}, (_, i) => [
       .1 + .8*(.5+.5*Math.sin(seed+i*3.77)),
       .1 + .8*(.5+.5*Math.cos(seed+i*9.83))
@@ -248,7 +253,10 @@ export class Sheet {
       }
       return [point[0], point[1], point[2]+dz*.035*amount];
     });
+    const result=resolveStack(this,original);
+    if(result==='blocked') return result;
     this.remember(.26, true);
     this.relax([], 36, .85);
+    return result;
   }
 }
