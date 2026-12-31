@@ -58,6 +58,10 @@ export class Sheet {
     this.uv = data.uv;
     this.pos = data.pos;
     this.tris = data.tris;
+    // A shared vertex at a crease cannot carry the heights of both flaps.
+    // Keep order on triangles and keep the material coordinates unchanged.
+    this.ranks = data.ranks;
+    this.rankAxes = data.rankAxes;
     this.edges = [];
     this.pins = new Map(data.pins || []);
     const edges = new Map();
@@ -92,6 +96,7 @@ export class Sheet {
 
   data() {
     return structuredClone({uv: this.uv, pos: this.pos, tris: this.tris, pins: [...this.pins],
+      ranks: this.ranks, rankAxes: this.rankAxes,
       memory: this.edges.flatMap((e, i) => e.angle === undefined ? [] : [[i,e.angle,e.plastic]]),
       shape: this.edges.flatMap((e,i) => e.shapeLength===undefined?[]:[[i,e.shapeLength,e.shapeBend ?? null]]),
       ridges: this.edges.flatMap((e,i)=>e.ridge?[i]:[])});
@@ -111,7 +116,8 @@ export class Sheet {
       if (Math.abs(angle) < threshold) continue;
       const current = length(sub(this.pos[e.c], this.pos[e.d]));
       if (initial || Math.abs(angle) >= Math.abs(e.angle || 0) * .84) {
-        e.angle = angle;
+        e.angle = Math.abs(angle)>Math.PI-1e-7 && Math.abs(e.angle)>Math.PI-1e-7
+          ? Math.sign(e.angle)*Math.abs(angle) : angle;
         e.plastic = current;
       }
     }

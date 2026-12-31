@@ -1,11 +1,11 @@
 // Orthographic opaque triangle rendering. Interpolate camera depth at each
 // sample so intersecting projections do not depend on face drawing order.
-export function rasterize(faces, width, height, density, pixels, depths, sides) {
+export function rasterize(faces, width, height, density, pixels, depths, owners) {
   pixels.fill(0);
   depths.fill(-Infinity);
-  sides?.fill(0);
+  owners?.fill(-1);
   const bounds=[width,height,-1,-1];
-  for (const {points, color, side} of faces) {
+  for (const {points, color, i:face} of faces) {
     const [[x0,y0,z0],[x1,y1,z1],[x2,y2,z2]] = points;
     const ax=x0*density, ay=y0*density;
     const bx=x1*density, by=y1*density;
@@ -29,46 +29,13 @@ export function rasterize(faces, width, height, density, pixels, depths, sides) 
         if (u< -1e-8 || v< -1e-8 || u+v>1+1e-8) continue;
         const depth=z0+u*(z1-z0)+v*(z2-z0);
         const i=y*width+x;
-        if (depth<=depths[i]) continue;
+        if (depth<=depths[i]+1e-9) continue;
         depths[i]=depth;
         const j=i*4;
         pixels[j]=r;pixels[j+1]=g;pixels[j+2]=b;pixels[j+3]=255;
-        if(sides) sides[i]=side;
+        if(owners) owners[i]=face;
       }
     }
   }
   return bounds;
-}
-
-// A badly kinked grid can expose an isolated reversed sliver. Only blend small
-// islands fully surrounded by the other coating. Leave silhouette flips intact.
-export function cleanColorIslands(pixels,sides,queue,width,height,bounds,limit) {
-  const [left,top,right,bottom]=bounds;
-  for(let y=top;y<=bottom;y++) for(let x=left;x<=right;x++) {
-    const start=y*width+x,side=sides[start];
-    if(side!==1&&side!==2) continue;
-    queue[0]=start;sides[start]=side|4;
-    let end=1, enclosed=true, r=0,g=0,b=0,count=0;
-    for(let current=0;current<end;current++) {
-      const i=queue[current], col=i%width;
-      if(col===0||col===width-1||i<width||i>=width*(height-1)) enclosed=false;
-      for(let k=0;k<4;k++) {
-        if((k===0&&col===0)||(k===1&&col===width-1)) continue;
-        const j=i+(k===0?-1:k===1?1:k===2?-width:width);
-        const label=sides[j]&3;
-        if(!label) {enclosed=false;continue;}
-        if(label===side) {
-          if(sides[j]===side) {sides[j]=side|4;queue[end++]=j;}
-        } else if(enclosed&&end<=limit) {
-          const p=j*4;
-          r+=pixels[p];g+=pixels[p+1];b+=pixels[p+2];count++;
-        }
-      }
-    }
-    if(!enclosed||end>limit||!count) continue;
-    for(let k=0;k<end;k++) {
-      const p=queue[k]*4;
-      pixels[p]=r/count;pixels[p+1]=g/count;pixels[p+2]=b/count;
-    }
-  }
 }

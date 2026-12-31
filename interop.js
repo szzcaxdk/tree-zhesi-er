@@ -1,17 +1,15 @@
 import {Sheet, length, sub} from './engine.js';
 import earcut from './vendor/earcut/earcut.js';
-import {X} from './vendor/flat-folder/conversion.js';
+import {inspectPattern} from './cp-tools.js';
 
 const assignments = ['U','B','M','V','F'];
 export const ink = {B:'#403d49', M:'#b04957', V:'#376c9e', U:'#766a83', F:'#aba3b3'};
-const border = [[0,0],[1,0],[1,1],[0,1]].map((a,i,points) => ({a,b:points[(i+1)%4],type:'B'}));
-const between = (a,b) => length(sub(a,b)) > 1e-7;
 
-export function pattern(lines) {
-  const input = [...border, ...lines].filter(({a,b}) => between(a,b));
-  const [vertices, edges, parents] = X.L_2_V_EV_EL(input.map(({a,b}) => [a,b]));
-  return {vertices, edges, types: parents.map(group =>
-    group.map(i => input[i].type).find(type => type === 'B') || input[group.at(-1)].type)};
+export function pattern(lines, requireFlat=false) {
+  const {vertices,edges,types,issues}=inspectPattern(lines,{includeEdges:true});
+  const issue=issues.find(({kind})=>kind==='invalid'||kind==='conflict'||(requireFlat&&kind!=='unassigned'));
+  if(issue) throw new Error(issue.message);
+  return {vertices,edges,types};
 }
 
 export function exportPattern(format, lines) {
@@ -52,7 +50,8 @@ function readFold(raw) {
     f.frame_classes?.includes('foldedForm') && f.vertices_coords?.length === cp.vertices_coords.length);
   const lines = cp.edges_vertices.map(([a,b],i) => ({
     a:cp.vertices_coords[a], b:cp.vertices_coords[b],
-    type:cp.edges_assignment?.[i] || (cp.edges_foldAngle?.[i] < 0 ? 'M' : cp.edges_foldAngle?.[i] > 0 ? 'V' : 'U')
+    type:cp.edges_assignment?.[i] || (cp.edges_foldAngle?.[i] < 0 ? 'M' : cp.edges_foldAngle?.[i] > 0 ? 'V' :
+      cp.edges_foldAngle?.[i]===0?'F':'U')
   }));
   return {lines, cp, folded};
 }
@@ -70,7 +69,7 @@ function readCP(source) {
 }
 
 function squareMap(lines) {
-  if (lines.length < 4 || lines.length > 450) throw new Error('首版支持 4–450 条线的方纸基本形。');
+  if (lines.length < 4 || lines.length > 450) throw new Error('请使用含 4–450 条线的方纸展开图。');
   if (lines.some(({a,b,type}) => ![a,b].every(p => p?.length===2 && p.every(Number.isFinite)) || !assignments.includes(type))) {
     throw new Error('展开图的坐标或折线类型无效。');
   }
@@ -99,69 +98,35 @@ function squareMap(lines) {
   throw new Error('请使用一张未裁切的正方形展开图。');
 }
 
-async function solve(cp) {
-  const worker = new Worker(new URL('./vendor/flat-folder/compute.js',import.meta.url), {type:'module'});
-  const request = (type,args = []) => new Promise((resolve,reject) => {
-    const rejectSolve = () => reject(new Error('无法求得基本形。请检查折线是否闭合，以及山谷分配是否支持平折。'));
-    const timer = setTimeout(rejectSolve,12000);
-    worker.onmessage = ({data}) => {
-      if (data.type === 'note') return;
-      clearTimeout(timer);
-      resolve(data.arg);
-    };
-    worker.onerror = () => { clearTimeout(timer); rejectSolve(); };
-    worker.postMessage({type,args});
-  });
+async function solve(input) {
+  const worker=new Worker(new URL('./interop-worker.js',import.meta.url),{type:'module'});
+  let timeout;
   try {
-    await request('setup');
-    const fold = await request('doc_type_side_2_fold',[cp,'cp',false]);
-    if (!fold?.FV?.length || fold.Vf.some(p => !p?.every(Number.isFinite))) throw new Error('展开图存在无法计算的面。');
-    const moves = fold.Vf.some((p,i) => length(sub(p,fold.V[i])) > .001);
-    if (!moves) return {...fold, ranks:fold.FV.map(() => 0)};
-    await request('get_cell');
-    await request('build_variables');
-    await request('build_constraints');
-    if ((await request('presolve'))?.[0] !== 'ok') throw new Error('山谷分配冲突，当前展图无法平折。');
-    const [status, choices] = await request('solve',[1]);
-    if (status !== 'success') throw new Error('求解器没有找到平折层序。');
-    const [cells] = await request('Gi_2_CD_FO',[choices.map(() => 0)]);
-    const below = fold.FV.map(() => new Set());
-    for (const cell of cells) for (let i=1;i<cell.length;i++) below[cell[i]].add(cell[i-1]);
-    return {...fold, ranks:layerRanks(below)};
-  } finally { worker.terminate(); }
+    return await new Promise((resolve,reject)=>{
+      timeout=setTimeout(()=>reject(new Error('平折求解超时，请减少折线或指定更多山谷方向。')),12000);
+      worker.onmessage=({data})=>data.error?reject(new Error(data.error)):resolve(data);
+      worker.onerror=()=>reject(new Error('无法运行平折求解器，请通过网站或本地服务器打开工作台。'));
+      worker.postMessage(input);
+    });
+  } finally { clearTimeout(timeout); worker.terminate(); }
 }
 
-function layerRanks(below) {
-  const ranks = below.map(() => 0);
-  for (let pass=0;pass<below.length;pass++) {
-    let changed = false;
-    below.forEach((faces,i) => {
-      const rank = Math.max(0,...[...faces].map(f => ranks[f]+1));
-      if (rank !== ranks[i]) { ranks[i]=rank; changed=true; }
-    });
-    if (!changed) return ranks;
-  }
-  // A global height can fail for valid regional layer orders.
-  return ranks.map((_,i) => below[i].size);
-}
+const atBorder=(a,b)=>a.some((v,k)=>(Math.abs(v)<1e-7||Math.abs(1-v)<1e-7)&&Math.abs(b[k]-v)<1e-7);
+const twiceArea=(points,[a,b,c])=>(points[b][0]-points[a][0])*(points[c][1]-points[a][1])-
+  (points[c][0]-points[a][0])*(points[b][1]-points[a][1]);
 
 function meshFold({V,Vf,FV,ranks}) {
-  const uv=[], pos=[], counts=[], tris=[], indexes=new Map();
+  const uv=[], pos=[], tris=[], triangleRanks=[], indexes=new Map();
   const xy = Vf.map(([x,y]) => [x,y]);
   const center = [0,1].map(k => (Math.max(...xy.map(p=>p[k]))+Math.min(...xy.map(p=>p[k])))/2);
-  const maximumRank = Math.max(...ranks);
   const subdivisions = Math.max(2,Math.min(9,Math.floor(Math.sqrt(1400 / FV.reduce((s,f)=>s+f.length-2,0)))));
-  function index(source, folded) {
-    const key=source.map(x=>x.toFixed(7)).join(',');
-    if (indexes.has(key)) {
-      const i=indexes.get(key);
-      pos[i][2]=(pos[i][2]*counts[i]+folded[2])/(counts[i]+1);
-      counts[i]++;
-      return i;
-    }
+  // Shared edges have identical integer barycentric coordinates even when
+  // interpolating in opposite directions produces a different last digit.
+  function index(triangle, weights, source, folded) {
+    const key=triangle.flatMap((v,k)=>weights[k]?[v+':'+weights[k]]:[]).sort().join(',');
+    if (indexes.has(key)) return indexes.get(key);
     const i=uv.length;
     indexes.set(key,i);
-    counts.push(1);
     uv.push(source);
     pos.push(folded);
     return i;
@@ -171,16 +136,15 @@ function meshFold({V,Vf,FV,ranks}) {
     const local=earcut(polygon.flat());
     for(let t=0;t<local.length;t+=3) {
       let triangle=local.slice(t,t+3).map(i=>face[i]);
-      const [a,b,c]=triangle.map(i=>V[i]);
-      if ((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]) < 0) triangle=triangle.reverse();
+      if (twiceArea(V,triangle)<0) triangle.reverse();
       const q=triangle.map(i=>V[i]), f=triangle.map(i=>Vf[i]);
       const iMap=new Map(), n=subdivisions;
       const interpolate=(points,k,i,j)=>points[0][k]*(1-(i+j)/n)+points[1][k]*i/n+points[2][k]*j/n;
       for(let i=0;i<=n;i++) for(let j=0;j<=n-i;j++) {
         const source=[0,1].map(k=>interpolate(q,k,i,j));
         const coords=[0,1].map(k=>interpolate(f,k,i,j)-center[k]);
-        coords.push((f[0].length===3 ? interpolate(f,2,i,j) : 0) + (ranks[fi]-maximumRank/2)*.006);
-        iMap.set(i+','+j,index(source,coords));
+        coords.push(f[0].length===3 ? interpolate(f,2,i,j) : 0);
+        iMap.set(i+','+j,index(triangle,[n-i-j,i,j],source,coords));
       }
       for(let i=0;i<n;i++) for(let j=0;j<n-i;j++) {
         const at=(x,y)=>iMap.get(x+','+y);
@@ -188,32 +152,70 @@ function meshFold({V,Vf,FV,ranks}) {
         if(i+j<n-1) tris.push([at(i+1,j),at(i+1,j+1),at(i,j+1)]);
       }
     }
+    if(ranks) while(triangleRanks.length<tris.length) triangleRanks.push(ranks[fi]);
   });
-  if (!tris.length) throw new Error('没有找到可模拟的纸面。');
-  const sheet=new Sheet({uv,pos,tris});
+  if (!tris.length || uv.length>=5000) throw new Error('纸面网格为空或超出编辑上限。');
+  if(Math.abs(tris.reduce((sum,t)=>sum+twiceArea(uv,t),0)-2)>1e-6)
+    throw new Error('折面不能完整覆盖一张方纸。');
+  const sheet=new Sheet({uv,pos,tris,ranks:ranks?triangleRanks:undefined});
   sheet.remember(.15,true);
+  let perimeter=0;
+  for(const e of sheet.edges) {
+    if(ranks && Math.abs(e.rest-length(sub(pos[e.a],pos[e.b])))>1e-6)
+      throw new Error('折后纸面有拉伸，无法等距平折。');
+    if(e.d===undefined) {
+      if(!atBorder(uv[e.a],uv[e.b])) throw new Error('折面之间出现未接合的内边，无法作为单张纸导入。');
+      perimeter+=e.rest;
+      continue;
+    }
+    if(e.angle===undefined) continue;
+    e.ridge=true;
+    // atan2(±0, -1) cannot distinguish mountain and valley at a half-turn.
+    if(ranks) {
+      const front=twiceArea(pos,tris[e.face])>0;
+      e.angle=(front===(triangleRanks[e.face]>triangleRanks[e.other])?1:-1)*Math.PI;
+    }
+  }
+  if(Math.abs(perimeter-4)>1e-6 || uv.length-sheet.edges.length+tris.length!==1)
+    throw new Error('折面连接不完整，请检查是否为单张方纸。');
   return sheet;
 }
 
-export async function importPattern(source, extension) {
+function foldedFrame(cp,folded,map,side,lines) {
+  const V=cp.vertices_coords.map(map),FV=cp.faces_vertices;
+  const Vf=folded.vertices_coords.map(p=>p.map(x=>x/side));
+  if(Vf.some(p=>![2,3].includes(p.length)||!p.every(Number.isFinite)||p.length!==Vf[0].length) ||
+    FV.some(f=>f.length<3||f.some(i=>!Number.isInteger(i)||!V[i]))) throw new Error('FOLD 的折面或坐标无效。');
+  if(Vf[0].length===3 && Vf.some(p=>Math.abs(p[2]-Vf[0][2])>1e-9))
+    return {V,Vf,FV}; // preserve actual 3D heights
+  const faces=FV.map(f=>f.slice());
+  const reversed=faces.map(face=>face.reduce((sum,i,j)=>{
+    const k=face[(j+1)%face.length];
+    return sum+V[i][0]*V[k][1]-V[k][0]*V[i][1];
+  },0)<0);
+  faces.forEach((f,i)=>{if(reversed[i]) f.reverse();});
+  const orders=(folded.faceOrders||[]).map(([a,b,s])=>[a,b,reversed[b]?-s:s]);
+  const edges=cp.edges_vertices.map(([a,b])=>a<b?[a,b]:[b,a]);
+  const types=edges.map(([a,b],i)=>atBorder(V[a],V[b])?'B':lines[i].type);
+  return solve({vertices:V,edges,types,faces,folded:Vf.map(p=>p.slice(0,2)),orders});
+}
+
+export async function foldPattern(traces) {
+  const result=await solve(pattern(traces.filter(l=>l.type!=='F'),true));
+  return {sheet:meshFold(result),traces,peakLayers:result.peakLayers};
+}
+
+export function readPattern(source, extension) {
   const {lines,cp,folded} = extension === 'fold' ? readFold(JSON.parse(source)) : readCP(source);
   const {map,side}=squareMap(lines);
   const traces=lines.filter(line=>line.type!=='B')
-    .map(line=>({...line,a:map(line.a),b:map(line.b)}));
-  if (folded && cp.faces_vertices?.length && folded.vertices_coords.every(p=>p.length>=2 && p.every(Number.isFinite))) {
-    const faceCount=cp.faces_vertices.length;
-    const below=cp.faces_vertices.map(()=>new Set());
-    for (const [a,b,sign] of folded.faceOrders || []) {
-      if (a<0||b<0||a>=faceCount||b>=faceCount) continue;
-      if (sign>0) below[a].add(b); else if(sign<0) below[b].add(a);
-    }
-    return {sheet:meshFold({V:cp.vertices_coords.map(map),Vf:folded.vertices_coords.map(p=>p.map(x=>x/side)),
-      FV:cp.faces_vertices,ranks:layerRanks(below)}),traces};
-  }
-  // Flat-Folder's CP entry point also splits intersections for edge-only FOLD files.
-  const result=await solve(exportPattern('cp',traces));
-  const minX=Math.min(...result.V.map(p=>p[0])), minY=Math.min(...result.V.map(p=>p[1]));
-  const size=Math.max(...result.V.map(p=>p[0]))-minX;
-  const normalize=([x,y])=>[(x-minX)/size,(y-minY)/size];
-  return {sheet:meshFold({...result,V:result.V.map(normalize),Vf:result.Vf.map(normalize)}),traces};
+    .map(line=>({...line,a:map(line.a),b:map(line.b)})).filter(l=>!atBorder(l.a,l.b));
+  return {lines,cp,folded,map,side,traces};
+}
+
+export async function importPattern(source, extension) {
+  const {lines,cp,folded,map,side,traces}=readPattern(source,extension);
+  if (!folded || !cp.faces_vertices?.length) return foldPattern(traces);
+  const result=await foldedFrame(cp,folded,map,side,lines);
+  return {sheet:meshFold(result),traces,peakLayers:result.peakLayers};
 }

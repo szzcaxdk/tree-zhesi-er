@@ -6,11 +6,13 @@
 <meta name="theme-color" content="#211c32">
 <title>tree-zhesi eR · 者思工作台</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./projects.css">
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="./" aria-label="tree-zhesi eR 首页"><span class="mark" aria-hidden="true"></span>tree-zhesi <em>eR</em></a>
   <div class="top-actions">
+    <button id="projects" class="button ghost">工程库</button>
     <button id="open-file" class="button ghost">导入文件</button>
     <button id="save-project" class="button top-button">下载工程</button>
   </div>
@@ -20,7 +22,7 @@
   <section class="intro">
     <div>
       <h1>者思工作台</h1>
-      <p class="subtitle">揉出基本形，展开纸样，留下值得继续设计的折痕。</p>
+      <p class="subtitle">拖动纸角对齐，翻开纸层，回到原纸看山谷。</p>
     </div>
     <div class="history" aria-label="历史操作">
       <button id="undo" class="button neutral" title="撤销 Ctrl+Z">↶ 撤销</button>
@@ -33,14 +35,49 @@
         <h2>纸张</h2>
         <label class="select-label" for="start">起始纸样</label>
         <div class="start-row">
-          <select id="start"><option value="sample">翻色示例</option><option value="ridge">锐棱示例</option><option value="blank">空白方纸</option><option value="base">对折基本形</option><option value="soft">揉软方纸</option></select>
+          <select id="start"><option value="blank">空白方纸</option><option value="wings">双帆船</option><option value="stack">双层对折</option><option value="sample">翻色示例</option><option value="ridge">锐棱示例</option><option value="base">半开对折</option><option value="soft">揉软方纸</option></select>
           <button id="new-sheet" class="button neutral small" title="用所选纸样新建">新建</button>
         </div>
         <div class="swatches">
           <label><input id="front" type="color" value="#694cbb">正面</label>
           <label><input id="back" type="color" value="#ffbd85">背面</label>
         </div>
-        <label class="range-label" for="softness">柔软度 <output id="soft-value">70%</output></label>
+      </section>
+      <section>
+        <h2>折纸工具</h2>
+        <div class="toolset" id="fold-tools">
+          <button data-mode="fold" title="拖动折叠 · F"><i>◩</i> 对点折</button>
+          <button id="crease-tool" data-mode="crease" title="两点定轴 · 0"><i>∠</i> 锐折</button>
+          <button data-mode="inspect" title="双向反查 · I"><i>◎</i> 查纸层</button>
+          <button data-mode="orbit" title="旋转视角 · 8"><i>⟳</i> 旋转</button>
+        </div>
+        <select id="presets" aria-label="常用折线" title="按当前平折轮廓的外接矩形定位，预览后换边或定折">
+          <option value="">常用折线…</option>
+          <option value="x2">左右对折</option><option value="y2">上下对折</option>
+          <option value="rise">对角线 ↗</option><option value="fall">对角线 ↘</option>
+          <option value="x3">左侧三等分线</option><option value="y3">下侧三等分线</option>
+          <option value="x4">左边对中线</option><option value="y4">下边对中线</option>
+          <option value="22">左下角 22.5°</option><option value="67">左下角 67.5°</option>
+        </select>
+      </section>
+      <section>
+        <h2>自由塑形</h2>
+        <div class="toolset" id="tools" aria-label="选择揉纸手法">
+          <button data-mode="grab"><i>✥</i> 抓拉</button>
+          <button data-mode="sharp" title="拉尖 · 快捷键 9"><i>△</i> 拉尖</button>
+          <button data-mode="pin"><i>⊙</i> 固定</button>
+          <button data-mode="pinch"><i>⇥</i> 夹捏</button>
+          <button data-mode="press"><i>↓</i> 压折</button>
+          <button data-mode="lift"><i>↑</i> 挑层</button>
+          <button data-mode="tuck"><i>↳</i> 塞纸</button>
+          <button data-mode="twist"><i>⤸</i> 扭转</button>
+        </div>
+        <div id="tip-options" hidden>
+          <label class="range-label" for="tip-width">尖形宽度 <output id="tip-width-value">7%</output></label>
+          <input id="tip-width" type="range" min="4" max="20" value="7" title="参与拉尖的局部纸面宽度">
+        </div>
+        <button id="clear-pins" class="text-button" disabled>解除全部固定点</button>
+        <label class="range-label stretch-label" for="softness">柔软度 <output id="soft-value">70%</output></label>
         <input id="softness" type="range" min="5" max="98" value="70">
         <label class="range-label stretch-label" for="stretch">延展余量 <output id="stretch-value">5%</output></label>
         <input id="stretch" type="range" min="0" max="12" value="5" title="拉伸时网格边相对原长度可保留的延展余量">
@@ -48,47 +85,39 @@
         <input id="plasticity" type="range" min="0" max="100" value="100" title="塑性越高，松手越能保留拉出的形状">
         <button id="soften" class="button neutral wide">揉软当前纸样</button>
       </section>
-      <section>
-        <h2>揉纸工具</h2>
-        <div class="toolset" id="tools" aria-label="选择揉纸手法">
-          <button data-mode="grab" aria-pressed="true"><i>✥</i> 抓拉 <kbd>1</kbd></button>
-          <button data-mode="sharp" aria-pressed="false" title="拉尖 · 快捷键 9"><i>△</i> 拉尖 <kbd>9</kbd></button>
-          <button data-mode="pin" aria-pressed="false"><i>⊙</i> 固定 <kbd>2</kbd></button>
-          <button data-mode="pinch" aria-pressed="false"><i>⇥</i> 夹捏 <kbd>3</kbd></button>
-          <button data-mode="press" aria-pressed="false"><i>↓</i> 压折 <kbd>4</kbd></button>
-          <button data-mode="lift" aria-pressed="false"><i>↑</i> 挑层 <kbd>5</kbd></button>
-          <button data-mode="tuck" aria-pressed="false"><i>↳</i> 塞纸 <kbd>6</kbd></button>
-          <button data-mode="twist" aria-pressed="false"><i>⤸</i> 扭转 <kbd>7</kbd></button>
-          <button data-mode="orbit" aria-pressed="false"><i>⟳</i> 旋转视角 <kbd>8</kbd></button>
-        </div>
-        <div id="tip-options" hidden>
-          <label class="range-label" for="tip-width">尖形宽度 <output id="tip-width-value">7%</output></label>
-          <input id="tip-width" type="range" min="4" max="20" value="7" title="参与拉尖的局部纸面宽度">
-        </div>
-        <button id="clear-pins" class="text-button" disabled>解除全部固定点</button>
-      </section>
     </aside>
     <section class="panel model-panel" aria-labelledby="model-title">
       <header class="panel-head">
-        <div><p class="panel-kicker"><span></span>3D 工作区</p><h2 id="model-title">立体试作</h2></div>
+        <div><p class="panel-kicker"><span></span><span id="geometry">同纸平折</span></p><h2 id="model-title">试折</h2></div>
         <div class="version-actions">
-          <button class="button neutral small" id="crease-tool" data-mode="crease" aria-pressed="false" title="锐折 · 快捷键 0">∠ 锐折</button>
+          <button class="button neutral small" id="plan-view">俯视</button>
+          <button class="button neutral small" id="back-view">看背面</button>
           <button class="button neutral small" id="reset-camera">复位视角</button>
         </div>
       </header>
-      <div class="viewport model-viewport">
+      <div class="viewport model-viewport" title="滚轮缩放，右键旋转，中键平移">
         <canvas id="model" tabindex="0" aria-label="三维揉纸画布"></canvas>
         <span class="canvas-label" id="model-label">翻色示例</span>
-        <div class="axes" aria-hidden="true"><b>↗</b><span>3D</span></div>
+        <div class="axes" id="depth-picker" hidden>
+          <button id="above" title="查看上一层" aria-label="上一层">↑</button>
+          <i id="face-dot"></i><span id="position-info"></span>
+          <button id="below" title="查看下一层" aria-label="下一层">↓</button>
+        </div>
         <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button></div>
       </div>
-      <div class="hint" id="tool-hint">捏住纸边或纸角向外拖可拉尖。Shift 抬高或下压，右键旋转。</div>
+      <div class="hint" id="tool-hint"></div>
+      <div id="fold-options" class="row">
+        <select id="scope" aria-label="折叠范围"><option value="stack">整叠折</option><option value="flap">只翻选中纸瓣</option></select>
+        <select id="direction" aria-label="对点折方向"><option value="1">朝自己折</option><option value="-1">向后折</option></select>
+        <label class="check"><input type="checkbox" id="magnet" checked>吸附</label>
+      </div>
       <div id="crease-options" hidden>
         <div>
-          <label class="range-label" for="crease-angle">折角 <output id="crease-value">105°</output></label>
-          <input id="crease-angle" type="range" min="-175" max="175" value="105" step="1" aria-label="锐折角度">
+          <label class="range-label" for="crease-angle">折角 <output id="crease-value">180°</output></label>
+          <input id="crease-angle" type="range" min="-180" max="180" value="180" step="1" aria-label="锐折角度">
         </div>
         <div class="crease-actions">
+          <button id="crease-reverse" class="button neutral small" title="翻转折角的正负">反向</button>
           <button id="crease-side" class="button neutral small" disabled>换边</button>
           <button id="crease-cancel" class="button neutral small" disabled>取消</button>
           <button id="crease-apply" class="button primary small" disabled>定折</button>
@@ -101,34 +130,50 @@
     </section>
     <section class="panel trace-panel" aria-labelledby="trace-title">
       <header class="panel-head">
-        <div><p class="panel-kicker"><span></span>2D 工作区</p><h2 id="trace-title">展开副本</h2></div>
+        <div><p class="panel-kicker"><span></span>折痕图 · CP</p><h2 id="trace-title">展开副本</h2></div>
         <div class="version-actions">
           <select id="versions" aria-label="展开副本版本"><option value="">尚无副本</option></select>
+          <button class="button neutral small" id="manage-copy" aria-label="副本改名或移除" title="副本改名或移除">•••</button>
           <button id="restore-model" class="button neutral small" title="将该副本的立体造型恢复到左侧">恢复立体</button>
         </div>
       </header>
-      <div class="viewport trace-viewport">
+      <div class="viewport trace-viewport" title="滚轮局部缩放，右键平移。单击已有折痕可以改线型">
         <canvas id="trace" tabindex="0" aria-label="展开折痕描线画布"></canvas>
         <div class="trace-empty" id="trace-empty" hidden>点击「复制并展开」生成副本</div>
         <span class="canvas-label" id="trace-label">方纸坐标</span>
+        <output id="measure"></output>
+        <div class="zoom">
+          <button id="trace-out" aria-label="缩小折痕图">−</button>
+          <button id="trace-home" title="完整显示方纸">100%</button>
+          <button id="trace-in" aria-label="放大折痕图">+</button>
+        </div>
+        <button id="issue" hidden></button>
       </div>
       <div class="trace-settings">
         <div class="trace-tools" id="trace-tools" aria-label="描线工具">
           <button data-type="M" aria-pressed="true"><span class="line-sample mountain"></span>山折</button>
           <button data-type="V" aria-pressed="false"><span class="line-sample valley"></span>谷折</button>
           <button data-type="U" aria-pressed="false"><span class="line-sample unknown"></span>待定</button>
+          <button data-type="move" title="拖动交点或端点，相邻线一起跟随" aria-pressed="false">移点</button>
+          <button data-type="split" title="在点击的位置分割描线" aria-pressed="false">分段</button>
+          <button data-type="flip" title="点一条折痕切换山谷" aria-pressed="false">换山谷</button>
           <button data-type="erase" aria-pressed="false">擦除</button>
         </div>
         <div class="trace-options">
           <label for="snap">辅助</label>
-          <select id="snap" aria-label="描线吸附"><option value="none">自由线</option><option value="grid">网格吸附</option><option value="angle">22.5°</option><option value="both">网格 + 22.5°</option></select>
-          <select id="grid" aria-label="网格等分"><option value="4">4 等分</option><option value="8" selected>8 等分</option><option value="16">16 等分</option><option value="32">32 等分</option><option value="40">40 等分</option></select>
+          <select id="snap" aria-label="描线吸附"><option value="smart">智能吸附</option><option value="none">自由线</option><option value="grid">网格吸附</option><option value="angle">22.5°</option><option value="both">网格 + 22.5°</option></select>
+          <select id="grid" aria-label="网格等分"><option value="3">3 等分</option><option value="4">4 等分</option><option value="6">6 等分</option><option value="8" selected>8 等分</option><option value="12">12 等分</option><option value="16">16 等分</option><option value="24">24 等分</option><option value="32">32 等分</option><option value="40">40 等分</option><option value="48">48 等分</option><option value="64">64 等分</option></select>
+          <select id="mirror" aria-label="对称补线"><option value="">镜像补线</option><option value="x">补全左右</option><option value="y">补全上下</option></select>
           <label class="check"><input id="show-candidates" type="checkbox" checked>原始痕迹</label>
         </div>
       </div>
       <div class="panel-foot">
-        <details class="export"><summary class="button neutral">导出折痕图 <span aria-hidden="true">⌄</span></summary>
-          <div class="export-menu"><button data-export="cp">CP <small>DEFOX / Oriedita</small></button><button data-export="fold">FOLD <small>折纸软件交换</small></button><button data-export="svg">SVG <small>矢量图</small></button></div>
+        <div class="row">
+          <button id="check" class="button neutral small">检查</button>
+          <button id="solve" class="button primary small">试平折</button>
+        </div>
+        <details class="export"><summary class="button neutral small">导出 <span aria-hidden="true">⌄</span></summary>
+          <div class="export-menu"><button data-export="cp">CP <small>DEFOX / Oriedita</small></button><button data-export="fold">FOLD <small>折纸软件交换</small></button><button data-export="svg">SVG <small>矢量图</small></button><button data-export="print">打印 <small>实际尺寸 / PDF</small></button></div>
         </details>
         <span id="trace-count" class="meter">0 条描线</span>
       </div>
@@ -136,9 +181,43 @@
   </div>
   <footer>
     <span id="status" role="status">工程保存在此浏览器。</span>
-    <a href="https://note.com/dangerous_fold/n/n580a1e74ca14" target="_blank" rel="noreferrer">2WD Origami Design ↗</a>
+    <button id="help" class="text-button">操作与快捷键</button>
   </footer>
 </main>
+<dialog id="copy-dialog" class="mini">
+  <form method="dialog">
+    <h2>管理展开副本</h2>
+    <label>副本名称 <input id="copy-name" maxlength="36" required></label>
+    <div class="row">
+      <button value="save" class="button primary small">改名</button>
+      <button value="cancel" class="button neutral small" formnovalidate>取消</button>
+      <button value="remove" class="button neutral small" formnovalidate>移除副本</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="print-dialog" class="mini">
+  <form method="dialog">
+    <h2>打印折痕图</h2>
+    <label>纸边长（毫米）<input id="print-size" type="number" min="30" max="1000" value="180" required></label>
+    <p>按实际尺寸或 100% 打印，关闭页眉页脚。请选能容纳方纸的纸型，打印后用下方 50 mm 标尺核实缩放。</p>
+    <div class="row">
+      <button value="print" class="button primary small">打开打印预览</button>
+      <button value="cancel" class="button neutral small" formnovalidate>取消</button>
+    </div>
+  </form>
+</dialog>
+<div id="print-sheet"></div>
+<dialog id="guide">
+  <form method="dialog"><button class="button neutral small">关闭</button></form>
+  <h2>从一张纸开始</h2>
+  <p><b>试折</b>　新建空白方纸，把右上角拖到右下角。选「只翻选中纸瓣」，再把重合的右下角向上拖到折边。按住 Shift 可临时关闭吸附。</p>
+  <p><b>精确定位</b>　用「常用折线」直接定位，或用「锐折」点两处定轴。换边改变哪边动，反向改变往上折还是往下折。折平到 ±180° 可以继续叠折。</p>
+  <p><b>查纸层</b>　点击纸面，用 ↑ ↓ 逐层查原纸。也可以点展开图，反查纸面上的落点。再点一次工具退出。</p>
+  <p><b>调整折痕</b>　右图拖动描线，点线改线型。移点可联动相邻折线，分段后可只改一截。编辑当前纸样时自动保留副本。试平折会替换左侧试作，可撤销。</p>
+  <p><b>塑形</b>　拉尖和揉捏可以拉伸网格。塑性 100% 松手保形。边长偏差越大，越需要重新配纸。灰色痕迹仅供描线。</p>
+  <p><b>视角与快捷键</b>　滚轮缩放，按中键平移。右键在左图旋转，在右图平移。F 对点折，I 查纸层，0 锐折，1 抓拉，9 拉尖，Enter 定折，Esc 取消，Ctrl+Z 撤销，Ctrl+S 下载工程。</p>
+  <p>工程库保存在当前浏览器，重要作品请下载备份。<a href="https://note.com/dangerous_fold/n/n580a1e74ca14" target="_blank" rel="noreferrer">2WD Origami Design ↗</a></p>
+</dialog>
 <script type="module" src="./app.js"></script>
 </body>
 </html>

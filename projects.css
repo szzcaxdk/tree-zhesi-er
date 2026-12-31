@@ -1,0 +1,46 @@
+#project-library {
+  width:min(620px,calc(100% - 24px)); max-height:min(720px,calc(100% - 32px));
+  padding:20px; color:var(--ink); background:var(--card);
+  border:1px solid var(--line); border-radius:16px; box-shadow:0 20px 70px #20163336;
+}
+#project-library[open] { display:flex; flex-direction:column; gap:14px; }
+#project-library::backdrop { background:#1d153261; }
+#project-library .library-head, #project-library form, #project-library .library-actions {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+#project-library h2 { font-size:21px; }
+#project-library h3 { font-size:13px; margin:0 0 6px; color:var(--ink); }
+#project-library h3:not(:first-child) { margin-top:18px; }
+#project-library input {
+  flex:1; min-width:0; border:1px solid #d8cede; border-radius:8px;
+  background:white; padding:9px 11px; color:var(--ink); font-size:14px;
+}
+#project-library .library-body {
+  overflow:auto; overscroll-behavior:contain; min-height:88px;
+  padding:2px 4px; margin:0 -4px; color:var(--muted); font-size:13px;
+}
+#project-library article {
+  display:grid; grid-template-columns:32px minmax(0,1fr) auto; gap:12px;
+  align-items:center; border-bottom:1px solid var(--line); padding:11px 0;
+}
+#project-library article i {
+  width:32px; aspect-ratio:1; border-radius:7px; border:1px solid #34274022;
+  background:linear-gradient(135deg,var(--front) 0 60%,var(--back) 60%);
+}
+#project-library strong {
+  display:block; font-size:14px; color:var(--ink); line-height:1.45;
+  overflow-wrap:anywhere;
+}
+#project-library small { display:block; margin-top:4px; font-size:12px; }
+#project-library [data-open] { color:var(--violet); }
+#project-library [data-remove] { color:#9a3845; background:transparent; }
+#project-library [data-remove]:hover { background:#fcf0ef; }
+#project-library .library-note, #project-library .library-status {
+  margin:0; color:var(--muted); font-size:12px; line-height:1.55;
+}
+#project-library .library-status { color:var(--violet); min-height:19px; overflow-wrap:anywhere; }
+@media(max-width:520px) {
+  #project-library { padding:14px; }
+  #project-library article { grid-template-columns:32px minmax(0,1fr); gap:8px; }
+  #project-library .library-actions { grid-column:2; justify-content:flex-start; }
+}
