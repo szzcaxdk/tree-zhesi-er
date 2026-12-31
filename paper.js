@@ -1,4 +1,5 @@
 import {dot, length, sub, mix, clamp} from './engine.js';
+import {comparePatches} from './coating.js';
 
 // Equal-depth ties in the renderer and in picking must agree, including
 // when looking through the reverse of a folded stack.
@@ -24,7 +25,7 @@ export function interpolate(coords, tri, w) {
 
 export function layersAt(point, drawing, surface) {
   const hits=[];
-  for (const {points,triangle,i,priority,side} of drawing) {
+  for (const {points,triangle,i,priority,side,patch} of drawing) {
     const w=weights(point,points);
     if(!w) continue;
     // A diagonal shared by two triangles is one piece of paper. Conversely,
@@ -32,9 +33,9 @@ export function layersAt(point, drawing, surface) {
     const uv=interpolate(surface.uv,triangle,w);
     const pos=interpolate(surface.pos,triangle,w);
     const z=points.reduce((sum,p,j)=>sum+p[2]*w[j],0);
-    hits.push({i,vertex:triangle[w.indexOf(Math.max(...w))],z,priority,side,uv,pos});
+    hits.push({i,vertex:triangle[w.indexOf(Math.max(...w))],z,priority,side,uv,pos,patch});
   }
-  hits.sort((a,b)=>Math.abs(a.z-b.z)>1e-9 ? b.z-a.z : b.priority-a.priority);
+  hits.sort((a,b)=>comparePatches(b.patch,a.patch)||(Math.abs(a.z-b.z)>1e-9 ? b.z-a.z : b.priority-a.priority));
   const result=[];
   for (const hit of hits) {
     if(!result.some(other=>length(sub(hit.uv,other.uv))<1e-7)) result.push(hit);

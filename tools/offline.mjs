@@ -48,9 +48,11 @@ const bootstrap=[
   'await import(urls.get("app.js"));',
   '</script>'
 ].join('\n');
-const html=read('index.html').replace(/<link rel="stylesheet" href="\.\/([^"]+)">/g,(_,href)=>'<style>\n'+read(href)+'\n</style>')
+const html=read('index.html').replace(/<link rel="stylesheet" href="\.\/([^"?]+)(?:\?v=\d+)?">/g,(_,href)=>'<style>\n'+read(href)+'\n</style>')
   .replace('<a class="brand" href="./"','<a class="brand" href="#"')
-  .replace('<script type="module" src="./app.js"></script>',()=>'<!--\n'+licenses+'\n-->\n'+bootstrap);
+  .replace(/<script type="importmap">[\s\S]*?<\/script>/,'')
+  .replace(/<script type="module" src="\.\/app\.js(?:\?v=\d+)?"><\/script>/,()=>'<!--\n'+licenses+'\n-->\n'+bootstrap);
+if(!html.includes(bootstrap)) throw new Error('未找到工作台入口，取消生成离线文件。');
 const target=process.argv[2]||'tree-zhesi-offline.html';
 writeFileSync(target,html);
 console.log(target,Object.keys(files).length+' modules, '+Buffer.byteLength(html)+' bytes');

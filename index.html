@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#211c32">
 <title>tree-zhesi eR · 者思工作台</title>
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=2">
 <link rel="stylesheet" href="./projects.css">
 </head>
 <body>
 <header class="topbar">
   <a class="brand" href="./" aria-label="tree-zhesi eR 首页"><span class="mark" aria-hidden="true"></span>tree-zhesi <em>eR</em></a>
   <div class="top-actions">
-    <button id="projects" class="button ghost">工程库</button>
-    <button id="open-file" class="button ghost">导入文件</button>
-    <button id="save-project" class="button top-button">下载工程</button>
+    <button id="projects" class="button ghost" disabled>工程库</button>
+    <button id="open-file" class="button ghost" disabled>导入文件</button>
+    <button id="save-project" class="button top-button" disabled>下载工程</button>
   </div>
   <input id="file" type="file" accept=".cp,.fold,.zhesi,.json" hidden>
 </header>
@@ -77,6 +77,10 @@
           <input id="tip-width" type="range" min="4" max="20" value="7" title="参与拉尖的局部纸面宽度">
         </div>
         <button id="clear-pins" class="text-button" disabled>解除全部固定点</button>
+        <div class="coating-controls">
+          <label class="check" title="连续纸面按统一层序显示。取消勾选可对照原始网格深度。"><input id="stabilize" type="checkbox" checked>防穿色</label>
+          <button id="repair" class="button neutral small" title="局部修复意外翻转的三角形，可撤销">修复折返</button>
+        </div>
         <label class="range-label stretch-label" for="softness">柔软度 <output id="soft-value">70%</output></label>
         <input id="softness" type="range" min="5" max="98" value="70">
         <label class="range-label stretch-label" for="stretch">延展余量 <output id="stretch-value">5%</output></label>
@@ -106,6 +110,10 @@
         <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button></div>
       </div>
       <div class="hint" id="tool-hint"></div>
+      <div class="row" id="cover-options" hidden>
+        <button class="button neutral small" id="cover-set">优先显示这层</button>
+        <button class="button neutral small" id="cover-clear">清除优先层</button>
+      </div>
       <div id="fold-options" class="row">
         <select id="scope" aria-label="折叠范围"><option value="stack">整叠折</option><option value="flap">只翻选中纸瓣</option></select>
         <select id="direction" aria-label="对点折方向"><option value="1">朝自己折</option><option value="-1">向后折</option></select>
@@ -213,11 +221,15 @@
   <p><b>试折</b>　新建空白方纸，把右上角拖到右下角。选「只翻选中纸瓣」，再把重合的右下角向上拖到折边。按住 Shift 可临时关闭吸附。</p>
   <p><b>精确定位</b>　用「常用折线」直接定位，或用「锐折」点两处定轴。换边改变哪边动，反向改变往上折还是往下折。折平到 ±180° 可以继续叠折。</p>
   <p><b>查纸层</b>　点击纸面，用 ↑ ↓ 逐层查原纸。也可以点展开图，反查纸面上的落点。再点一次工具退出。</p>
+  <p><b>防穿色</b>　揉纸时优先保持连续纸面的遮挡顺序。旧造型若有碎片翻面，可点「修复折返」调整局部网格，Ctrl+Z 撤销。若两个面相穿，点「查纸层」，在正常的色块上点一下，再选「优先显示这层」。优先层仅调整这一侧的遮挡预览，转到背面时自动停用。</p>
   <p><b>调整折痕</b>　右图拖动描线，点线改线型。移点可联动相邻折线，分段后可只改一截。编辑当前纸样时自动保留副本。试平折会替换左侧试作，可撤销。</p>
   <p><b>塑形</b>　拉尖和揉捏可以拉伸网格。塑性 100% 松手保形。边长偏差越大，越需要重新配纸。灰色痕迹仅供描线。</p>
   <p><b>视角与快捷键</b>　滚轮缩放，按中键平移。右键在左图旋转，在右图平移。F 对点折，I 查纸层，0 锐折，1 抓拉，9 拉尖，Enter 定折，Esc 取消，Ctrl+Z 撤销，Ctrl+S 下载工程。</p>
   <p>工程库保存在当前浏览器，重要作品请下载备份。<a href="https://note.com/dangerous_fold/n/n580a1e74ca14" target="_blank" rel="noreferrer">2WD Origami Design ↗</a></p>
 </dialog>
-<script type="module" src="./app.js"></script>
+<script type="importmap">
+{"imports":{"./engine.js":"./engine.js?v=2","./paper.js":"./paper.js?v=2","./raster.js":"./raster.js?v=2"}}
+</script>
+<script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

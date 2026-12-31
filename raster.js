@@ -1,3 +1,5 @@
+import {comparePatches} from './coating.js';
+
 // Orthographic opaque triangle rendering. Interpolate camera depth at each
 // sample so intersecting projections do not depend on face drawing order.
 export function rasterize(faces, width, height, density, pixels, depths, owners) {
@@ -5,7 +7,12 @@ export function rasterize(faces, width, height, density, pixels, depths, owners)
   depths.fill(-Infinity);
   owners?.fill(-1);
   const bounds=[width,height,-1,-1];
-  for (const {points, color, i:face} of faces) {
+  const lookup=[];
+  if(faces[0]?.patch) {
+    owners??=new Int32Array(width*height).fill(-1);
+    for(const f of faces)lookup[f.i]=f.patch;
+  }
+  for (const {points, color, i:face, patch} of faces) {
     const [[x0,y0,z0],[x1,y1,z1],[x2,y2,z2]] = points;
     const ax=x0*density, ay=y0*density;
     const bx=x1*density, by=y1*density;
@@ -29,7 +36,8 @@ export function rasterize(faces, width, height, density, pixels, depths, owners)
         if (u< -1e-8 || v< -1e-8 || u+v>1+1e-8) continue;
         const depth=z0+u*(z1-z0)+v*(z2-z0);
         const i=y*width+x;
-        if (depth<=depths[i]+1e-9) continue;
+        const order=patch&&owners[i]>=0?comparePatches(patch,lookup[owners[i]]):0;
+        if(order<0||(!order&&depth<=depths[i]+1e-9))continue;
         depths[i]=depth;
         const j=i*4;
         pixels[j]=r;pixels[j+1]=g;pixels[j+2]=b;pixels[j+3]=255;

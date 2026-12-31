@@ -1,6 +1,8 @@
 import {Sheet, makeSheet, add, sub, dot, scale, rotate, mix, length, clamp} from './engine.js';
 import {importPattern, readPattern, foldPattern, exportPattern, ink} from './interop.js';
 import {rasterize} from './raster.js';
+import {stabilize} from './coating.js';
+import {repairFoldovers, limitFoldovers} from './anti-foldover.js';
 import {prepareCrease, prepareStackFold, isStackFlat, ridgeLines} from './crease.js';
 import {prepareTip} from './sharp.js';
 import {prepareContact} from './contact.js';
@@ -83,6 +85,7 @@ function validate(data) {
   const point=(p,size)=>Array.isArray(p)&&p.length===size&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<100);
   const validColors = value => ['front','back'].every(side=>/^#[a-f0-9]{6}$/i.test(value?.[side] || ''));
   const mesh = s => s?.uv?.length > 2 && s.uv.length < 5000 && s.pos?.length === s.uv.length &&
+    (!s.cover||(Number.isInteger(s.cover.face)&&s.cover.face>=0&&s.cover.face<s.tris?.length&&point(s.cover.forward,3))) &&
     (!s.ranks||(Array.isArray(s.ranks)&&s.ranks.length===s.tris?.length&&s.ranks.every(Number.isSafeInteger))) &&
     (!s.rankAxes||(Array.isArray(s.rankAxes)&&s.rankAxes.length===s.tris?.length&&s.rankAxes.every(p=>point(p,3)))) &&
     s.uv.every(p=>point(p,2)) && s.pos.every(p=>point(p,3)) && s.tris?.length > 0 &&
@@ -253,6 +256,9 @@ function paintModel() {
     return {triangle,i,points:triangle.map(j=>pts[j]),color,side:facing?1:2,priority:layerPriority(surface,i,forward)};
   });
   if(surface.ranks) drawing.sort((a,b)=>b.priority-a.priority);
+  if($('stabilize').checked&&(!planar||surface.cover||
+     (!surface.ranks&&drawing.some(f=>f.side!==drawing[0].side))))
+    drawing=stabilize(surface,drawing,forward,surface.cover,normals);
   if (!paperPixels || paperLayer.width!==model.width || paperLayer.height!==model.height) {
     paperLayer.width=model.width;
     paperLayer.height=model.height;
@@ -455,6 +461,10 @@ function updateCreaseControls() {
   $('direction').hidden=mode!=='fold';
   $('scope').disabled=Boolean(creaseDraft);
   $('presets').disabled=!flat;
+  $('cover-options').hidden=mode!=='inspect'&&!sheet.cover;
+  $('cover-set').hidden=mode!=='inspect';
+  $('cover-set').disabled=!inspection;
+  $('cover-clear').hidden=!sheet.cover;
   const ready=Boolean(creaseDraft?.prepared);
   $('crease-apply').disabled=!ready||!creaseDraft?.preview||Math.abs(Number($('crease-angle').value))<1;
   $('crease-side').disabled=!ready;
@@ -573,6 +583,7 @@ function showSource(position,depth,sourceUV) {
   }
   $('layer').value=String(depth);
   $('depth-picker').hidden=false;
+  $('cover-set').disabled=false;
   $('above').disabled=!depth;$('below').disabled=depth===hits.length-1;
   $('face-dot').style.background=pick.side===1?colors.front:colors.back;
   inspection={...pick,outline:patchEdges(sheet,pick.i)};
@@ -669,7 +680,7 @@ function dragGesture(event, force=false) {
   }
   if(g.mode==='orbit') {
     camera.yaw=g.camera.yaw+dx*.008;
-    camera.pitch=clamp(g.camera.pitch+dy*.008,-2.9,2.9);
+    camera.pitch=clamp(g.camera.pitch+dy*.008,-Math.PI,Math.PI);
     renderModel();
     return;
   }
@@ -726,6 +737,13 @@ function dragGesture(event, force=false) {
     const iterations=step===steps?(g.tip?12:8):4;
     sheet.relax(staged,iterations,softness,true,stretch,plasticity);
   }
+  if(!g.wedge&&['grab','press','pinch','lift'].includes(g.mode)) {
+    const repaired=repairFoldovers(sheet,{reference:g.original,locked:[g.center,...g.anchors.keys()]});
+    if(g.mode==='grab'&&!g.tip) {
+      g.limited=repaired.remaining>0&&limitFoldovers(sheet,g.original,g.lastSafe);
+      g.lastSafe=sheet.pos.map(p=>p.slice());
+    }
+  }
   g.targets=handles;
   renderModel();
 }
@@ -748,11 +766,19 @@ function finishGesture(event) {
     dragGesture(event);
     if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
   }
+  if(g.mode==='orbit'&&inspection) {
+    const p=inspection.pos,uv=inspection.uv;
+    paintModel();showSource(view.project(p),0,uv);
+  }
   if(g.wedge&&!g.moved) sheet=new Sheet(g.before.sheet);
   if (g.before&&g.moved) {
     sheet.setShape(plasticity,g.original);
     const rebound=Math.round(14*(1-plasticity));
-    if(rebound&&!g.contact) sheet.relax(g.anchors,rebound,softness,true,stretch);
+    if(rebound&&!g.contact) {
+      sheet.relax(g.anchors,rebound,softness,true,stretch);
+      if(!g.wedge&&g.mode!=='tuck'&&g.mode!=='twist') repairFoldovers(sheet,{reference:g.original});
+      if(g.lastSafe) limitFoldovers(sheet,g.original,g.lastSafe);
+    }
     sheet.remember(.29-softness*.12);
     if(g.wedge) for(const e of sheet.edges) {
       if(Math.abs(e.angle||0)>.40&&g.wedge.onRidge(sheet.uv[e.a])&&g.wedge.onRidge(sheet.uv[e.b])) e.ridge=true;
@@ -760,7 +786,8 @@ function finishGesture(event) {
     if (g.mode==='tuck'||g.mode==='pinch') firstPick=undefined;
     useCurrent();
     fitIfClipped();
-    change(g.before,g.contact?.message||(g.mode==='sharp'?'两片尖面已定形。拉尖会拉伸纸面，展开痕迹只供描线参考。':'已定形。可以继续揉纸，或复制并展开查看痕迹。'));
+    change(g.before,g.contact?.message||(g.limited?'已停在纸面即将翻穿的位置。要翻面，请用对点折或锐折。':
+      g.mode==='sharp'?'两片尖面已定形。拉尖会拉伸纸面，展开痕迹只供描线参考。':'已定形。可以继续揉纸，或复制并展开查看痕迹。'));
   }
   gesture=undefined;
   render();
@@ -790,6 +817,8 @@ $('check').onclick=checkCP;
 function busy(value) {
   loading=value;
   $('open-file').disabled=value;
+  $('save-project').disabled=value;
+  $('projects').disabled=value;
   document.querySelector('.workspace').inert=value;
   updateTraceState();
 }
@@ -992,6 +1021,7 @@ function planView(back=false) {
   const span=Math.max(...box.slice(0,2).map(([a,b])=>b-a));
   Object.assign(camera,{yaw:back?Math.PI:0,pitch:back?Math.PI:0,center,zoom:clamp(1.16/span,.3,8)});
   foldCursor=undefined;hoverEdge=undefined;renderModel();
+  if(inspection) {paintModel();showSource(view.project(inspection.pos),0,inspection.uv);}
 }
 $('plan-view').onclick=()=>planView();
 $('back-view').onclick=()=>planView(true);
@@ -1053,6 +1083,40 @@ $('restore-model').onclick=()=>{
   clearTransient();$('layer').value='0';
   change(before,'已恢复这个副本的立体试作。');
   if(flat) planView();else Object.assign(camera,cameraHome);
+};
+$('stabilize').onchange=()=>{
+  status.textContent=$('stabilize').checked?'按连续纸面保持遮挡，真实翻边仍可见。':'正在对照原始网格深度。相穿的纸面可能出现反色碎片。';
+  inspection=undefined;$('depth-picker').hidden=true;updateCreaseControls();render();
+};
+$('cover-set').onclick=()=>{
+  if(!inspection||gesture||loading)return;
+  const before=state();
+  sheet.cover={face:inspection.i,forward:view.forward.slice()};
+  $('stabilize').checked=true;
+  const pos=inspection.pos;
+  change(before,'已让选定纸面在当前侧优先显示。仅影响重叠处的预览，未移动纸张。');
+  paintModel();showSource(view.project(pos),0);
+  status.textContent='已让选定纸面在当前侧优先显示。仅影响重叠处的预览，未移动纸张。';
+};
+$('cover-clear').onclick=()=>{
+  if(!sheet.cover||gesture||loading)return;
+  const before=state();sheet.cover=undefined;
+  inspection=undefined;$('depth-picker').hidden=true;
+  change(before,'已恢复自动遮挡。');
+};
+$('repair').onclick=()=>{
+  if(gesture||loading||creaseDraft?.prepared)return;
+  const before=state();
+  const {detected,remaining,moved}=repairFoldovers(sheet);
+  if(!moved) {
+    status.textContent=detected?'受纸边或固定点限制。可以在「查纸层」指定优先显示的纸面。':
+      '没有发现可修复的局部折返。若仍有穿插，可在「查纸层」指定优先显示的纸面。';
+    return;
+  }
+  sheet.setShape(1,before.sheet.pos);
+  sheet.remember(.2,true);
+  clearTransient();useCurrent();$('stabilize').checked=true;
+  change(before,'已调整 '+moved+' 个网格点，剩余 '+remaining+' 个疑似折返。可按 Ctrl+Z 撤销。');
 };
 $('clear-pins').onclick=()=>{
   const before=state();sheet.pins.clear();creaseDraft=undefined;change(before,'已解除全部固定点。');
