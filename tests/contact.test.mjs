@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {makeSheet,length,sub,dot,unit,scale} from '../engine.js';
 import {prepareStackFold} from '../crease.js';
 import {prepareContact} from '../contact.js';
+import {firstContact,inspectIntersections} from '../sweep.js';
 import {locateMaterial} from '../paper.js';
 
 const half=()=>prepareStackFold(makeSheet(),[-.5,0],[.5,0]).fold(180,1,true);
@@ -86,7 +87,9 @@ test('an opened pocket receives the tip between the chosen and next layers, with
     const s=half();
     contact(s,'lift',upper).apply([0,0,h]);
     const floor=s.pos.slice(0,210).map(p=>p.slice());
+    const before=structuredClone(s.pos);
     const tuck=contact(s,'tuck',tip,upper);
+    assert.match(tuck.message,/周围纸料/);
     tuck.apply();
     tuck.apply();
     close(s.pos[tip][0],s.pos[upper][0]);
@@ -95,6 +98,8 @@ test('an opened pocket receives the tip between the chosen and next layers, with
     assert.ok(s.pos[tip][2]>s.pos[lower][2]);
     assert.ok(s.pos[tip][2]<s.pos[upper][2]);
     assert.deepEqual(s.pos.slice(0,210),floor);
+    assert.equal(firstContact(s,before,s.pos),undefined);
+    assert.equal(inspectIntersections(s).crossed,0);
   }
 });
 
@@ -107,9 +112,41 @@ test('a wide opening at the tip cannot hide a collision beside it',()=>{
   assert.deepEqual(s.data(),old);
 });
 
-test('single-layer sculpting and unrelated modes retain their existing solver',()=>{
+test('tucking into a single sheet cannot silently fall back to free sculpting',()=>{
   const s=makeSheet();
+  const before=s.data();
   assert.equal(contact(s,'lift',upper),undefined);
-  assert.equal(contact(s,'tuck',tip,upper),undefined);
+  assert.throws(()=>contact(s,'tuck',tip,upper),/没有夹层/);
+  assert.deepEqual(s.data(),before);
   assert.equal(contact(half(),'grab',upper),undefined);
+});
+
+test('a direct tuck into an open fold works but cannot pass a bump halfway along the path',()=>{
+  const s=prepareStackFold(makeSheet(),[-.5,0],[.5,0]).fold(160,1,true);
+  const before=structuredClone(s.pos);
+  const tuck=contact(s,'tuck',tip,upper);
+  tuck.apply();
+  assert.equal(firstContact(s,before,s.pos),undefined);
+  assert.equal(inspectIntersections(s).crossed,0);
+  const end=structuredClone(s.pos);
+  s.pos=before;
+  for(const p of [s.pos,end]) {
+    p[lower+2][1]=p[upper][1];
+    p[lower+2][2]=p[upper][2]-.0095;
+  }
+  assert.equal(inspectIntersections(s).crossed,0);
+  assert.equal(inspectIntersections(s,end).crossed,0);
+  const hit=firstContact(s,s.pos,end);
+  assert(hit.time>.45&&hit.time<.48);
+  const old=s.data();
+  assert.throws(()=>contact(s,'tuck',tip,upper),/沿途/);
+  assert.deepEqual(s.data(),old);
+});
+
+test('a tip that disappears from the layer picker cannot count as a successful tuck',()=>{
+  const s=half();
+  contact(s,'lift',tip-1).apply([0,0,.17]);
+  const before=s.data();
+  assert.throws(()=>contact(s,'tuck',tip,tip-1),/完整落在/);
+  assert.deepEqual(s.data(),before);
 });

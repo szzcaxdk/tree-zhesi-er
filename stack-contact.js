@@ -1,4 +1,5 @@
 import {projectedFace,overlaps} from './overlap.js';
+import {limitMotion} from './sweep.js';
 
 // A planar fold stores an order along the original +Z, independent of the
 // camera, pixel colours and the optional preview override. Partly rotated
@@ -6,8 +7,6 @@ import {projectedFace,overlaps} from './overlap.js';
 export function orderedStack(sheet) {
   return !sheet.rankAxes && !!sheet.ranks?.some(r=>r!==sheet.ranks[0]);
 }
-
-const tolerance=2e-10;
 
 // Sweep the XY bboxes. Visit each pair only once, bottom first. The overlap
 // includes edge/edge crossings even when no vertex lies in the other face.
@@ -51,7 +50,7 @@ export function inspectStack(sheet) {
 // Keep the sculpted XY coordinates. Solve unilateral contact along the
 // stack normal, allowing separation and exact coincidence. A handle is
 // heavier than free paper, but it can yield against a pinned layer.
-function solve(sheet,mobility) {
+function solve(sheet,mobility,tolerance=2e-10) {
   const pos=sheet.pos,z=pos.map(p=>p[2]);
   const lo=Math.min(...z),hi=Math.max(...z);
   if(hi-lo<=tolerance) return;
@@ -140,6 +139,89 @@ export function resolveStack(sheet,previous,handles=new Map(),anchors=new Map())
   if(result==='blocked'&&align(true)) result=solve(sheet,mobility);
   if(result!=='blocked') return result;
   // Infeasible pins or a very dense stack must not commit a crossing.
+  sheet.pos=previous.map(p=>p.slice());
+  return 'blocked';
+}
+
+// Half opening a folded stack leaves several layers on *each* side of
+// the hinge. They can be exactly coincident from the start, so a swept
+// intersection test alone cannot tell which layer was in front. Use the
+// transported stack axes saved by prepareStackFold, never the view ray.
+function localStacks(sheet) {
+  const groups=new Map(),owner=[],joint=new Set();
+  for(const [i,axis] of sheet.rankAxes.entries()) {
+    const key=axis.join(',');
+    let group=groups.get(key);
+    if(!group) {
+      group={axis,vertices:[],indices:new Map(),tris:[],ranks:[]};
+      groups.set(key,group);
+    }
+    group.ranks.push(sheet.ranks[i]);
+    group.tris.push(sheet.tris[i].map(v=>{
+      if(owner[v]&&owner[v]!==group) joint.add(v);
+      owner[v]=group;
+      if(!group.indices.has(v)) {
+        group.indices.set(v,group.vertices.length);
+        group.vertices.push(v);
+      }
+      return group.indices.get(v);
+    }));
+  }
+  const stacks=[...groups.values()].filter(orderedStack);
+  return {stacks,joint};
+}
+
+function solveLocal(sheet,group,joint,handles,anchors) {
+  const {vertices,axis}=group;
+  const norm=Math.hypot(...axis);
+  if(norm<1e-10) return 'blocked';
+  const [x,y,z]=axis.map(n=>n/norm);
+  const r=Math.hypot(x,y);
+  const u=r?[-y/r,x/r,0]:[1,0,0];
+  const v=[-z*u[1],z*u[0],x*u[1]-y*u[0]];
+  group.pos=vertices.map(i=>{
+    const [a,b,c]=sheet.pos[i];
+    return [a*u[0]+b*u[1],a*v[0]+b*v[1]+c*v[2],a*x+b*y+c*z];
+  });
+  const heights=group.pos.map(p=>p[2]);
+  const mobility=vertices.map(i=>joint.has(i)||sheet.pins.has(i)||anchors.has(i)?0:handles.has(i)?.035:1);
+  const result=solve(group,mobility,1e-13);
+  if(result==='contact') for(const [k,i] of vertices.entries()) {
+    const d=group.pos[k][2]-heights[k];
+    if(!d) continue;
+    const [a,b,c]=sheet.pos[i];
+    sheet.pos[i]=[a+x*d,b+y*d,c+z*d];
+  }
+  return result;
+}
+
+export function guardMotion(sheet,previous,handles=new Map(),anchors=new Map()) {
+  if(orderedStack(sheet)) return resolveStack(sheet,previous,handles,anchors);
+  if(!sheet.rankAxes||!sheet.ranks) return limitMotion(sheet,previous);
+  const {stacks,joint}=localStacks(sheet);
+  if(!stacks.length) return limitMotion(sheet,previous);
+  // Keep the joint of nested packets together. Independent normal
+  // corrections at a common vertex would invalidate the preceding solve.
+  for(const i of joint) sheet.pos[i]=previous[i].slice();
+  const include=(a,b)=>{
+    const p=sheet.rankAxes[a],q=sheet.rankAxes[b];
+    return p[0]!==q[0]||p[1]!==q[1]||p[2]!==q[2]||sheet.ranks[a]===sheet.ranks[b];
+  };
+  let result;
+  // Shortening a step changes the overlap polygons. Recheck local order
+  // and the path to the corrected destination before accepting it.
+  for(let attempt=0;attempt<3;attempt++) {
+    for(const group of stacks) {
+      const status=solveLocal(sheet,group,joint,handles,anchors);
+      if(status==='blocked') {
+        sheet.pos=previous.map(p=>p.slice());
+        return status;
+      }
+      result??=status;
+    }
+    if(!limitMotion(sheet,previous,include)) return result;
+    result='stopped';
+  }
   sheet.pos=previous.map(p=>p.slice());
   return 'blocked';
 }

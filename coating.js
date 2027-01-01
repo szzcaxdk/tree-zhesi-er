@@ -78,6 +78,10 @@ function overlapVotes(faces,group) {
 export function stabilize(sheet,drawing,forward,focus=sheet.cover,normals) {
   if(!drawing.length)return drawing;
   const active=focus && dot(focus.forward,forward)>.2;
+  // The two sides of a partially opened fold have different rank axes.
+  // Signed priorities in these frames only break ties within a stack.
+  // Comparing them across a hinge can hide the nearer flap completely.
+  if(!active&&sheet.rankAxes) return drawing;
   const flat=sheet.pos.every(p=>Math.abs(p[2]-sheet.pos[0][2])<1e-9);
   if(!active&&flat&&sheet.ranks)return drawing;
   const faces=[];
@@ -85,6 +89,13 @@ export function stabilize(sheet,drawing,forward,focus=sheet.cover,normals) {
   const {parts,group}=regionsOf(sheet,faces);
   if(parts.length===1)return drawing;
   const chosen=active?group[focus.face]:null;
+  if(sheet.rankAxes) {
+    for(const part of parts) {
+      part.bias=part===chosen?2:0;
+      part.order=new Map();
+    }
+    return drawing.map(f=>({...f,patch:group[f.i]}));
+  }
   const votes=overlapVotes(faces,group);
   // An unmarked, severely stretched island in the middle of a panel
   // has no material edge from which the opposite coating could emerge.

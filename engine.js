@@ -1,4 +1,4 @@
-import {orderedStack,resolveStack} from './stack-contact.js';
+import {orderedStack,guardMotion} from './stack-contact.js';
 
 export const add = (a, b) => a.map((value, axis) => value + b[axis]);
 export const sub = (a, b) => a.map((value, axis) => value - b[axis]);
@@ -179,9 +179,9 @@ export class Sheet {
           distance(e.c,e.d,e.shapeBend ?? e.plastic ?? e.bend,stiffness*bending);
         }
       }
-      if (collisions && !ordered && iteration % 3 === 1) this.contact(pinned,previous);
+      if (collisions && !ordered && !this.rankAxes && iteration % 3 === 1) this.contact(pinned,previous);
     }
-    if(ordered) return resolveStack(this,previous,pinned,anchors);
+    if(collisions) return guardMotion(this,previous,pinned,anchors);
   }
 
   contact(pinned,previous) {
@@ -253,10 +253,10 @@ export class Sheet {
       }
       return [point[0], point[1], point[2]+dz*.035*amount];
     });
-    const result=resolveStack(this,original);
+    const result=guardMotion(this,original);
     if(result==='blocked') return result;
     this.remember(.26, true);
-    this.relax([], 36, .85);
-    return result;
+    const relaxed=this.relax([], 36, .85);
+    return relaxed==='stopped'?relaxed:result;
   }
 }

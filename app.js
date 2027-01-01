@@ -6,7 +6,8 @@ import {repairFoldovers, limitFoldovers} from './anti-foldover.js';
 import {prepareCrease, prepareStackFold, isStackFlat, ridgeLines} from './crease.js';
 import {prepareTip} from './sharp.js';
 import {prepareContact} from './contact.js';
-import {orderedStack,resolveStack,inspectStack} from './stack-contact.js';
+import {orderedStack,resolveStack,inspectStack,guardMotion} from './stack-contact.js';
+import {inspectIntersections} from './sweep.js';
 import {createProjectLibrary} from './projects.js';
 import {moveNode,nearestNode,addLine,mirrorLines,flipLine,splitLine} from './trace-editor.js';
 import {snapPoint, inspectPattern} from './cp-tools.js';
@@ -20,7 +21,7 @@ const library=createProjectLibrary({
   canOpen:()=>!loading&&!gesture&&!creaseDraft?.prepared,
   notify:message=>status.textContent=message,
   restore:data=>{
-    const before=state();restore(data);change(before,'已打开工程。');zoomTrace(0);
+    const before=state();restore(data,{newProject:true});change(before,'已打开工程。');zoomTrace(0);
     if(flat) planView();else Object.assign(camera,cameraHome);
     setMode(flat?'fold':'grab');
   }
@@ -36,7 +37,7 @@ const hints = {
   pinch:'先点击第一个捏点，再从第二个点向第一个点拖动。轻点第二点可自动收拢。',
   press:'点击纸面后拖动，可把局部向下压。固定周围的点可以让压折更集中。',
   lift:'用下方「拾取层」选择纸层，再向上拖起选中的位置。',
-  tuck:'先选要塞入的边或角，再点击另一张纸层下的目标。先挑开目标区域可留出空间。',
+  tuck:'先选纸边或纸角，再点夹层上方的纸面。入口太窄时先挑开，沿途有遮挡时可换个近一点的落点。',
   twist:'抓住要扭转的部位并横向拖动。固定其他部位可集中扭转。',
   orbit:'拖动旋转视角。滚轮缩放。切回抓拉继续揉纸。',
   sharp:'靠近纸边会吸附。拖动拉出尖形，左侧可调宽窄。Shift 抬高或下压。',
@@ -112,7 +113,7 @@ function clearTransient() {
   $('depth-picker').hidden=true;current=undefined;
   references=undefined;hoverEdge=undefined;firstPick=undefined;traceGesture=undefined;
 }
-function restore(data) {
+function restore(data,{newProject=false}={}) {
   sheet = new Sheet(data.sheet);
   name=data.name;
   models=structuredClone(data.models);
@@ -122,6 +123,10 @@ function restore(data) {
   tipWidth=Number.isFinite(data.tipWidth)?clamp(data.tipWidth,.04,.20):.07;
   plasticity=Number.isFinite(data.plasticity)?clamp(data.plasticity,0,1):1;
   clearTransient();gesture=undefined;creaseDraft=undefined;
+  if(newProject) {
+    $('layer').value='0';
+    $('position-info').textContent='';
+  }
   updateControls();
   render();
 }
@@ -466,7 +471,7 @@ function updateCreaseControls() {
   $('cover-set').hidden=mode!=='inspect';
   $('cover-set').disabled=!inspection;
   $('cover-clear').hidden=!sheet.cover;
-  $('stack-check').hidden=mode!=='inspect'||!orderedStack(sheet);
+  $('stack-check').hidden=mode!=='inspect'||(!orderedStack(sheet)&&isStackFlat(sheet));
   $('stack-repair').hidden=true;
   const ready=Boolean(creaseDraft?.prepared);
   $('crease-apply').disabled=!ready||!creaseDraft?.preview||Math.abs(Number($('crease-angle').value))<1;
@@ -594,6 +599,7 @@ function showSource(position,depth,sourceUV) {
   $('position-info').textContent='第 '+(depth+1)+' / '+hits.length+' 层 · '+(pick.side===1?'正面':'背面');
   status.textContent='原纸坐标（从左下量） '+coords+'。'+(depth?'该点被上方 '+depth+' 层遮住。':'该点在最外层。');
   render();
+  return true;
 }
 
 function startGesture(event) {
@@ -662,14 +668,11 @@ function startGesture(event) {
     const anchor=sorted.find(([j])=>j!==i&&j!==target)?.[0];
     if(anchor!==undefined) anchors.set(anchor,sheet.pos[anchor].slice());
   }
-  if (mode==='tuck') {
-    anchors.set(i,sheet.pos[i].slice());
-  }
   let contact;
   try {contact=prepareContact(sheet,{mode,center,i,group,view});}
   catch(error){status.textContent=error.message;return;}
   gesture={mode,position,before,center,i,target,tip,wedge,group,anchors,contact,targets:new Map(),
-    ordered:orderedStack(sheet),original:sheet.pos.map(p=>p.slice()),moved:false};
+    original:sheet.pos.map(p=>p.slice()),moved:false};
   model.setPointerCapture(event.pointerId);
 }
 
@@ -692,6 +695,10 @@ function dragGesture(event, force=false) {
   if (!force&&g.last?.[0]===dx&&g.last[1]===dy&&g.last[2]===event.shiftKey) return;
   g.last=[dx,dy,event.shiftKey];
   g.moved=true;
+  if(g.stackResult==='stopped'||g.stackResult==='blocked') {
+    g.stackResult=undefined;
+    status.textContent=hints[g.mode];
+  }
   const plane=add(scale(view.right,dx/view.size),scale(view.up,-dy/view.size));
   let delta=plane;
   let spin=0;
@@ -714,7 +721,6 @@ function dragGesture(event, force=false) {
     const close=sub(g.original[g.target],origin);
     delta=add(scale(close,clamp(.18+Math.hypot(dx,dy)/150,.18,.77)),scale(view.forward,.055));
   }
-  if (g.mode==='tuck') delta=sub(add(g.original[g.i],scale(view.forward,-.025)),origin);
   if (g.mode==='twist') { spin=clamp(dx/51,-2.2,2.2);delta=scale(view.forward,.045); }
   if(g.contact){g.contact.apply(delta);renderModel();return;}
   const handles = new Map(g.anchors);
@@ -722,7 +728,7 @@ function dragGesture(event, force=false) {
     const old=g.original[index];
     const turned=spin?rotate(old,origin,view.forward,spin*weight):old;
     const goal=add(turned,scale(delta,weight));
-    let follow=g.mode==='tuck'?.38:.61;
+    let follow=.61;
     if(isPull(g.mode)) follow=g.wedge||index===g.center?1:.83;
     if (!handles.has(index)) handles.set(index,mix(sheet.pos[index],goal,follow));
   }
@@ -731,9 +737,10 @@ function dragGesture(event, force=false) {
     // Drive only the two tip panels. Recompute passive layers from the
     // drag origin so reversing direction leaves no preview dents.
     const previous=sheet.pos;
-    if(g.ordered) sheet.pos=g.original.slice();
+    sheet.pos=g.original.slice();
     for(const [i,target] of handles) sheet.pos[i]=target;
-    if(g.ordered) g.stackResult=resolveStack(sheet,previous,handles,g.anchors);
+    g.stackResult=guardMotion(sheet,previous,handles,g.anchors);
+    if(g.stackResult==='stopped') status.textContent='纸面已接触。向回拖动可以重新拉开。';
     renderModel();return;
   }
   // Subdivide large pointer jumps so contact can react between positions.
@@ -745,22 +752,24 @@ function dragGesture(event, force=false) {
     const iterations=step===steps?(g.tip?12:8):4;
     const result=sheet.relax(staged,iterations,softness,true,stretch,plasticity,g.anchors);
     if(result) g.stackResult=result;
-    if(result==='blocked') break;
+    if(result==='blocked'||result==='stopped') break;
   }
   if(!g.wedge&&['grab','press','pinch','lift'].includes(g.mode)) {
-    const beforeRepair=g.ordered&&sheet.pos.slice();
+    const beforeRepair=sheet.pos.slice();
     const repaired=repairFoldovers(sheet,{reference:g.original,locked:[g.center,...g.anchors.keys()]});
     if(g.mode==='grab'&&!g.tip) {
       g.limited=repaired.remaining>0&&limitFoldovers(sheet,g.original,g.lastSafe);
     }
     // Changing XY changes the overlap polygons, even if all heights
     // survive the local foldover correction unchanged.
-    if(g.ordered&&(repaired.moved||g.limited)) {
-      g.stackResult=resolveStack(sheet,beforeRepair,handles,g.anchors)||g.stackResult;
+    if(repaired.moved||g.limited) {
+      const result=guardMotion(sheet,beforeRepair,handles,g.anchors);
+      if(result) g.stackResult=result;
     }
     if(g.mode==='grab'&&!g.tip) g.lastSafe=sheet.pos.map(p=>p.slice());
   }
-  g.targets=g.ordered?new Map([...handles.keys()].map(i=>[i,sheet.pos[i].slice()])):handles;
+  g.targets=new Map([...handles.keys()].map(i=>[i,sheet.pos[i].slice()]));
+  if(g.stackResult==='stopped') status.textContent='纸面已接触。向回拖动可以重新拉开。';
   renderModel();
 }
 
@@ -777,7 +786,7 @@ function finishGesture(event) {
     if(g.before) restore(g.before);
     gesture=undefined;render();return;
   }
-  if(g.mode==='tuck') for(let step=0;step<(g.contact?1:8);step++) dragGesture(event,true);
+  if(g.mode==='tuck') dragGesture(event,true);
   else {
     dragGesture(event);
     if(!g.moved&&['press','lift','pinch'].includes(g.mode)) for(let step=0;step<4;step++) dragGesture(event,true);
@@ -786,6 +795,15 @@ function finishGesture(event) {
     const p=inspection.pos,uv=inspection.uv;
     paintModel();showSource(view.project(p),0,uv);
   }
+  // An entirely blocked drag must not record bend memory, commit the
+  // temporary tip mesh or consume an undo step.
+  if(g.moved&&(g.stackResult==='stopped'||g.stackResult==='blocked')&&
+      sheet.pos.every((p,i)=>p.every((x,k)=>Math.abs(x-g.original[i][k])<1e-12))) {
+    sheet=new Sheet(g.before.sheet);
+    gesture=undefined;
+    status.textContent='纸面已接触，原造型未变。可先挑开纸层，或换方向拖动。';
+    render();return;
+  }
   if(g.wedge&&!g.moved) sheet=new Sheet(g.before.sheet);
   if (g.before&&g.moved) {
     sheet.setShape(plasticity,g.original);
@@ -793,11 +811,12 @@ function finishGesture(event) {
     if(rebound&&!g.contact) {
       const result=sheet.relax(g.anchors,rebound,softness,true,stretch,0,g.anchors);
       if(result) g.stackResult=result;
-      const beforeRepair=g.ordered&&sheet.pos.slice();
-      const repaired=!g.wedge&&g.mode!=='tuck'&&g.mode!=='twist'&&repairFoldovers(sheet,{reference:g.original});
+      const beforeRepair=sheet.pos.slice();
+      const repaired=!g.wedge&&g.mode!=='twist'&&repairFoldovers(sheet,{reference:g.original});
       const limited=g.lastSafe&&limitFoldovers(sheet,g.original,g.lastSafe);
-      if(g.ordered&&(repaired?.moved||limited)) {
-        g.stackResult=resolveStack(sheet,beforeRepair,g.anchors,g.anchors)||g.stackResult;
+      if(repaired?.moved||limited) {
+        const guard=guardMotion(sheet,beforeRepair,g.anchors,g.anchors);
+        if(guard) g.stackResult=guard;
       }
     }
     sheet.remember(.29-softness*.12);
@@ -808,6 +827,7 @@ function finishGesture(event) {
     useCurrent();
     fitIfClipped();
     change(g.before,g.contact?.message||(g.stackResult==='blocked'?'纸层互相挡住，已停在上一个位置。请先挑开或解除固定。':
+      g.stackResult==='stopped'?'纸面已接触，已停在穿插前。可先挑开纸层，或换方向拖动。':
       g.limited?'已停在纸面即将翻穿的位置。要翻面，请用对点折或锐折。':
       g.stackResult==='contact'?'已保持纸层顺序。可用「查纸层」查看重叠位置。':
       g.mode==='sharp'?'两片尖面已定形。拉尖会拉伸纸面，展开痕迹只供描线参考。':'已定形。可以继续揉纸，或复制并展开查看痕迹。'));
@@ -1114,7 +1134,27 @@ $('stabilize').onchange=()=>{
 $('stack-check').onclick=()=>{
   if(gesture||loading||mode!=='inspect') return;
   const report=inspectStack(sheet);
-  if(!report) return;
+  if(!report) {
+    const {crossed,first}=inspectIntersections(sheet);
+    $('stack-repair').hidden=true;
+    if(!crossed) {
+      status.textContent='未发现立体纸面相互穿过。完全贴合的纸层和折边接触不计入。';
+      return;
+    }
+    const {from,to,t}=first;
+    const pos=mix(sheet.pos[from],sheet.pos[to],t),uv=mix(sheet.uv[from],sheet.uv[to],t);
+    inspection=undefined;
+    $('depth-picker').hidden=true;
+    $('cover-set').disabled=true;
+    $('position-info').textContent='';
+    paintModel();
+    const located=showSource(view.project(pos),0,uv);
+    const coords=uv.map(v=>(v*100).toFixed(1)+'%').join('，');
+    status.textContent='发现 '+crossed+' 对立体三角面相穿。首处原纸坐标（从左下量） '+coords+'。'+
+      (located?'可撤销最近的动作，或换个角度将纸拉开。':'请转动视角再检查。');
+    render();
+    return;
+  }
   $('stack-repair').hidden=!report.crossed;
   if(!report.crossed) {
     status.textContent=report.pairs?'按已有层序检查了 '+report.pairs+' 对重叠三角面，未发现上下颠倒。':'当前没有不同层级的纸面重叠。';
@@ -1164,7 +1204,8 @@ $('repair').onclick=()=>{
       '没有发现可修复的局部折返。若仍有穿插，可在「查纸层」指定优先显示的纸面。';
     return;
   }
-  if(resolveStack(sheet,before.sheet.pos)==='blocked') {
+  if(['blocked','stopped'].includes(guardMotion(sheet,before.sheet.pos))) {
+    sheet.pos=before.sheet.pos;
     status.textContent='修复会让相邻纸层穿插，已保留原造型。请先挑开纸层。';
     return;
   }
@@ -1193,12 +1234,13 @@ $('soften').onclick=()=>{
   creaseDraft=undefined;
   clearTransient();$('position-info').textContent='';
   const before=state();
-  if(sheet.soften(softness*1.85)==='blocked') {
+  const result=sheet.soften(softness*1.85);
+  if(result==='blocked') {
     status.textContent='纸层贴得太紧，已保留原造型。请先挑开纸层。';
     return;
   }
   sheet.setShape(plasticity,before.sheet.pos);useCurrent();
-  change(before,'已揉软纸张。可在展开副本中关闭或查看这些细痕。');
+  change(before,result==='stopped'?'纸面已接触，已限制揉软幅度。':'已揉软纸张。可在展开副本中关闭或查看这些细痕。');
 };
 $('undo').onclick=()=>history(undoStack,redoStack);
 $('redo').onclick=()=>history(redoStack,undoStack);
@@ -1394,7 +1436,7 @@ $('file').onchange=async event=>{
       setMode(flat?'fold':'grab');
     } else {
       const data=JSON.parse(text);validate(data);
-      await library.backup(before,'导入前');restore(data);change(before,'已载入工程。');
+      await library.backup(before,'导入前');restore(data,{newProject:true});change(before,'已载入工程。');
     }
     zoomTrace(0);
     if(flat) planView();else Object.assign(camera,cameraHome);

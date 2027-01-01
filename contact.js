@@ -1,6 +1,7 @@
 import {add,sub,scale,dot,cross,unit,length} from './engine.js';
 import {layerPriority,layersAt} from './paper.js';
 import {projectedFace,overlaps} from './overlap.js';
+import {firstContact,inspectIntersections} from './sweep.js';
 
 const epsilon=1e-8;
 const clearance=.009; // same nominal point/face separation as Sheet.contact
@@ -94,7 +95,7 @@ function lowerPatch(sheet,hits) {
 
 function tuck(sheet,center,i,group,{vertices,faces,face,project,forward}) {
   const hits=layersAt(vertices[i],faces,sheet);
-  if(hits.length<2) return;
+  if(hits.length<2) throw new Error('这里没有夹层。请先折出重叠区域，再挑开目标纸面。');
   const target=hits.findIndex(h=>length(sub(h.uv,sheet.uv[i]))<epsilon);
   if(target<0||target===hits.length-1) throw new Error('目标下方没有可见夹层，请选择夹层上方的纸面。');
   const gap=hits[target].z-hits[target+1].z;
@@ -103,33 +104,70 @@ function tuck(sheet,center,i,group,{vertices,faces,face,project,forward}) {
   const fixed=new Set([i,...sheet.pins.keys()]);
   for(const j of guard) for(const v of sheet.tris[j]) fixed.add(v);
   if(fixed.has(center)) throw new Error('选中的点与夹层底面相连，请改选一条外露的纸边。');
-  const moving=new Map();
   const goal=hits[target].z-Math.min(.025,gap/2);
   const slide=sub(sheet.pos[i],sheet.pos[center]);
   const planar=sub(slide,scale(forward,dot(slide,forward)));
-  const updated=vertices.slice();
-  for(const [j,w] of group) {
-    if(fixed.has(j)) continue;
-    const offset=add(planar,scale(forward,goal-vertices[j][2]));
-    const p=add(sheet.pos[j],scale(offset,w));
-    moving.set(j,p);
-    updated[j]=project(p);
-  }
-  // Reject the entire move before changing the sheet if even part of the
-  // inserted patch would protrude through the lower sheet at its destination.
-  for(const [j,t] of sheet.tris.entries()) {
-    if(!t.some(v=>moving.has(v))) continue;
-    const moved=face(t,j,updated);
-    for(const k of guard) {
-      if(overlaps(moved,faces[k])?.some(p=>p.gap>epsilon)) {
-        throw new Error('附近的纸会碰到夹层底面，请先挑开更宽的间隙。');
+  function attempt(patch) {
+    const moving=new Map();
+    const updated=vertices.slice();
+    for(const [j,w] of patch) {
+      if(fixed.has(j)) continue;
+      const offset=add(planar,scale(forward,goal-vertices[j][2]));
+      const p=add(sheet.pos[j],scale(offset,w));
+      moving.set(j,p);
+      updated[j]=project(p);
+    }
+    // Reject the entire move before changing the sheet if even part of the
+    // inserted patch would protrude through the lower sheet at its destination.
+    for(const [j,t] of sheet.tris.entries()) {
+      if(!t.some(v=>moving.has(v))) continue;
+      const moved=face(t,j,updated);
+      for(const k of guard) {
+        if(overlaps(moved,faces[k])?.some(p=>p.gap>epsilon)) {
+          return {error:'附近的纸会碰到夹层底面，请先挑开更宽的间隙。'};
+        }
       }
     }
+    // The tip must remain a distinct piece of material in the requested
+    // pocket. A collapsed triangle can reach the target coordinates without
+    // leaving any pickable tip there.
+    const next=sheet.pos.map((p,j)=>moving.get(j)||p);
+    const drawing=sheet.tris.map((t,j)=>face(t,j,updated));
+    const layers=layersAt(updated[i],drawing,{pos:next,uv:sheet.uv});
+    const index=uv=>layers.findIndex(h=>length(sub(h.uv,uv))<epsilon);
+    const ceiling=index(sheet.uv[i]),inserted=index(sheet.uv[center]),floor=index(hits[target+1].uv);
+    if(ceiling<0||inserted!==ceiling+1||floor!==inserted+1) {
+      return {error:'纸边没有完整落在选定夹层中，请换一个落点。'};
+    }
+    // Check the entire straight insertion against the floor, cover and
+    // neighbouring parts of the flap. Reject atomically before any preview.
+    if(firstContact(sheet,sheet.pos,next)) {
+      return {error:'沿途有纸面挡住，未塞入。请挑开入口或选择更近的落点。',retry:true};
+    }
+    if(inspectIntersections(sheet,next,t=>t.some(v=>moving.has(v))).crossed) {
+      return {error:'塞入后纸面会相穿，已保留原造型。请调整入口或落点。',retry:true};
+    }
+    return {
+      message:patch===group?'已将所选纸料塞入夹层。旋转视角可检查位置。':'已带动周围纸料一起塞入夹层，避开沿途遮挡。',
+      apply() { for(const [j,p] of moving) sheet.pos[j]=p.slice(); }
+    };
   }
-  return {
-    message:'纸边已放入目标纸面和下一层之间。旋转视角可检查位置。',
-    apply() { for(const [j,p] of moving) sheet.pos[j]=p.slice(); }
-  };
+  const direct=attempt(group);
+  if(!direct.error) return direct;
+  // With a distant target, concentrating the bend in a narrow brush can
+  // force the tip through its own cover. Try carrying a wider strip along
+  // the same path. Pins and the floor must survive both checks unchanged.
+  const radius=Math.min(.24,1.2*length(planar));
+  if(direct.retry&&radius>.12+epsilon) {
+    const wider=[];
+    for(const [j,uv] of sheet.uv.entries()) {
+      const weight=1-length(sub(uv,sheet.uv[center]))/radius;
+      if(weight>epsilon) wider.push([j,weight]);
+    }
+    const retry=attempt(wider);
+    if(!retry.error) return retry;
+  }
+  throw new Error(direct.error);
 }
 
 // Called once at pointer-down. Single-sheet manipulations retain the free

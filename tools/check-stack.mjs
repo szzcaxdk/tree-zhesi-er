@@ -1,25 +1,9 @@
 // Optional browser regression. Run with Node 24 from any directory:
-//   node tools/check-stack.mjs [path/to/chrome-or-edge]
-// Only the generated offline page and a fresh, isolated profile are used.
+//   node tools/check-stack.mjs [path/to/chrome-or-edge] [--published]
+// The default uses the generated offline page in a fresh, isolated profile.
 import assert from 'node:assert/strict';
-import {spawn,execFileSync} from 'node:child_process';
-import {once} from 'node:events';
-import {existsSync,mkdtempSync,readFileSync,realpathSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename,dirname,join} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath,pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
-
-const roots=[process.env.ProgramFiles,process.env['ProgramFiles(x86)'],process.env.LOCALAPPDATA].filter(Boolean);
-const binary=process.argv[2]||process.env.CHROME_PATH||[
-  ...roots.flatMap(root=>['Google/Chrome/Application/chrome.exe','Microsoft/Edge/Application/msedge.exe']
-    .map(file=>join(root,file))),
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chromium-browser'
-].find(path=>existsSync(path));
-if(!binary) throw Error('请将 Chrome 或 Edge 的路径作为第一个参数传入，或设置 CHROME_PATH。');
+import {withBrowser} from './browser.mjs';
 
 // Independent of the application's clipping and contact code. The extrema
 // of the affine depth difference are at contained corners or edge crossings.
@@ -55,55 +39,6 @@ function checkOverlap({tris,pos,ranks}) {
   return {overlaps,crossed,minimum};
 }
 
-// The DevTools endpoint belongs only to the browser just launched below.
-async function connect(profile,exited) {
-  const portFile=join(profile,'DevToolsActivePort');
-  for(let i=0;i<150&&!existsSync(portFile);i++) {
-    await Promise.race([delay(100),exited.then(()=>{throw Error('无头浏览器启动失败。');})]);
-  }
-  const port=Number(readFileSync(portFile,'utf8').split('\n')[0]);
-  const response=await fetch('http://127.0.0.1:'+port+'/json/list',{signal:AbortSignal.timeout(5000)});
-  const page=(await response.json()).find(t=>t.type==='page'&&t.url==='about:blank');
-  assert(page,'无头浏览器没有空白页。');
-  const socket=new WebSocket(page.webSocketDebuggerUrl);
-  await once(socket,'open',{signal:AbortSignal.timeout(5000)});
-  const pending=new Map(),errors=[];
-  let seq=0;
-  socket.addEventListener('message',event=>{
-    const msg=JSON.parse(event.data);
-    if(msg.method==='Runtime.exceptionThrown') {
-      const info=msg.params.exceptionDetails;
-      errors.push(info.exception?.description||info.text);
-    }
-    const request=pending.get(msg.id);
-    if(!request) return;
-    pending.delete(msg.id);
-    clearTimeout(request.timer);
-    if(msg.error) request.reject(Error(msg.error.message));
-    else request.resolve(msg.result);
-  });
-  const send=(method,params={})=>new Promise((resolve,reject)=>{
-    const id=++seq;
-    const timer=setTimeout(()=>{ pending.delete(id);reject(Error(method+' 超时')); },12000);
-    pending.set(id,{resolve,reject,timer});
-    socket.send(JSON.stringify({id,method,params}));
-  });
-  const evaluate=async expression=>{
-    const result=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
-    if(result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
-    return result.result.value;
-  };
-  const wait=async expression=>{
-    for(let i=0;i<100;i++) {
-      if(errors.length) throw Error(errors.join('\n'));
-      if(await evaluate(expression)) return;
-      await delay(65);
-    }
-    throw Error('等待页面超时 '+expression+' '+await evaluate("document.querySelector('#status')?.textContent"));
-  };
-  return {socket,send,evaluate,wait,errors};
-}
-
 const common=[
   {mode:'press',dy:39},
   {mode:'grab',dy:48,shift:true},
@@ -123,16 +58,7 @@ const doubleOnly=[
   {mode:'grab',dx:39,dy:-5}
 ];
 
-async function exercise({send,evaluate,wait,errors},html) {
-  await send('Runtime.enable');
-  await send('Page.enable');
-  await send('Page.navigate',{url:pathToFileURL(html).href});
-  await wait("document.querySelector('#versions')?.value && !document.querySelector('#save-project')?.disabled");
-  const frame=()=>evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))");
-  const saved="localStorage.getItem('tree-zhesi-er/v1/savedAt')";
-  const sheet=()=>evaluate("JSON.parse(localStorage.getItem('tree-zhesi-er/v1')).sheet");
-  const click=id=>evaluate("document.getElementById('"+id+"').click()");
-  const nextSave=async last=>wait(saved+' && '+saved+'!=='+JSON.stringify(last));
+await withBrowser(async ({evaluate,wait,errors,frame,saved,sheet,click,nextSave,send})=>{
   const results=[],failures=[];
   for(const count of [2,4]) for(const test of count===2?[...common,...doubleOnly]:common) {
     const {mode,dx=0,dy=0,shift,back,inner,steps=1,plasticity=100}=test;
@@ -243,33 +169,5 @@ async function exercise({send,evaluate,wait,errors},html) {
   await wait("!document.querySelector('#save-project').disabled");
   assert.match(await evaluate(status),/最厚处 10 层/);
   assert.equal(errors.length,0,errors.join('\n'));
-  console.log('离线求解器已找到十层静态解。');
-}
-
-const root=realpathSync(tmpdir());
-const work=mkdtempSync(join(root,'zhesi-stack-'));
-const html=join(work,'offline.html'),profile=join(work,'profile');
-let chrome,exited,client;
-try {
-  execFileSync(process.execPath,[fileURLToPath(new URL('./offline.mjs',import.meta.url)),html],{windowsHide:true});
-  chrome=spawn(binary,[
-    '--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking',
-    '--disable-sync','--disable-component-update','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
-    '--remote-debugging-port=0','--user-data-dir='+profile,'--disable-gpu','--window-size=1480,1024','about:blank'
-  ],{stdio:'ignore',windowsHide:true});
-  exited=once(chrome,'close');
-  client=await connect(profile,exited);
-  await exercise(client,html);
-} finally {
-  if(client) {
-    client.socket.send(JSON.stringify({id:0,method:'Browser.close'}));
-    client.socket.close();
-  }
-  if(chrome?.pid) {
-    const closed=await Promise.race([exited.then(()=>true),delay(2500,false,{ref:false})]);
-    if(!closed) { chrome.kill();await exited; }
-  }
-  const target=realpathSync(work);
-  assert(target===work&&dirname(target)===root&&/^zhesi-stack-[a-zA-Z0-9]{6}$/.test(basename(target)));
-  rmSync(target,{recursive:true,maxRetries:6,retryDelay:120});
-}
+  console.log('求解器已找到十层静态解。');
+});
